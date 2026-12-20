@@ -18,6 +18,7 @@ import {
 } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
 import { follow, place, titlePlace, resolve, stamp, wordRanges, type Place } from './anchors.ts'
+import { bands } from './layout.ts'
 import { Notebook, ROOT, type Card, type Kind } from './store.ts'
 
 const redraw = StateEffect.define<null>()
@@ -42,7 +43,7 @@ export default class Margins extends Plugin {
   shown = false
   selected?: Card
   origin?: Place
-  kind: Kind = 'Примечания'
+  kind: Kind = 'Подклейки'
   panel?: Panel
   width = 320
   placesOpen = false
@@ -137,6 +138,9 @@ export default class Margins extends Plugin {
             if (
               u.docChanged ||
               u.viewportChanged ||
+              u.focusChanged ||
+              u.startState.field(editorLivePreviewField, false) !==
+                u.state.field(editorLivePreviewField, false) ||
               u.transactions.some((t) => t.effects.some((e) => e.is(redraw)))
             )
               this.decorations = host.marks(u.view)
@@ -210,9 +214,9 @@ export default class Margins extends Plugin {
         },
       })
     }
-    command('add', 'Добавить примечание', () => this.add())
+    command('add', 'Добавить подклейку', () => this.add())
     command('toggle', 'Показать или скрыть панель', () => this.toggle())
-    command('link', 'Связать с активным примечанием', () => this.link())
+    command('link', 'Связать с активной подклейкой', () => this.link())
     command('cut', 'Снять в запчасти', () => this.spare(true))
     command('copy', 'Сохранить в запчасти перед правкой', () => this.spare(false))
   }
@@ -256,11 +260,11 @@ export default class Margins extends Plugin {
           attr: { title: 'Открыть место в рукописи' },
         })
         link.onclick = () => void this.openSource(card, p)
-        void this.describe(p, link, false)
+        void this.describe(p, link, 'source')
       }
     }
   }
-  async describe(p: Place, box: HTMLElement, full: boolean) {
+  async describe(p: Place, box: HTMLElement, mode: 'short' | 'preview' | 'source') {
     box.createEl('strong', { text: p.path.slice(0, -3) })
     try {
       const f = this.file(p.path)
@@ -289,7 +293,8 @@ export default class Margins extends Plugin {
         cls: 'mm-info',
         text: (heading ? heading.heading + ' · ' : '') + 'Строка ' + (line + 1),
       })
-      const n = full ? 450 : 42
+      const n = mode === 'source' ? 320 : mode === 'preview' ? 450 : 42
+      const limit = mode === 'source' ? 240 : mode === 'preview' ? Infinity : 90
       const text = box.createDiv('mm-fragment')
       const start = q.from === 0 ? 0 : doc.lastIndexOf('\n', q.from - 1) + 1
       const end = doc.indexOf('\n', q.from)
@@ -303,12 +308,22 @@ export default class Margins extends Plugin {
         text.appendText(doc.slice(pos, r.from))
         text.createEl('mark', {
           text:
-            doc.slice(r.from, full ? r.to : Math.min(r.to, r.from + 90)) +
-            (r.to - r.from > 90 && !full ? '…' : ''),
+            doc.slice(r.from, Math.min(r.to, r.from + limit)) + (r.to - r.from > limit ? '…' : ''),
         })
         pos = r.to
       }
       text.appendText(doc.slice(pos, pos + n) + (doc.length > pos + n ? '…' : ''))
+      // Keep the first target visible even if the context contains many short paragraphs.
+      if (mode === 'source' && box === box.parentElement?.querySelector('.mm-source')) {
+        requestAnimationFrame(() => {
+          const list = box.parentElement,
+            mark = text.querySelector('mark')
+          if (!list?.isConnected || !mark || list.scrollTop || !list.clientHeight) return
+          const delta = mark.getBoundingClientRect().top - list.getBoundingClientRect().top
+          if (delta + mark.clientHeight > list.clientHeight)
+            list.scrollTop = delta - list.clientHeight / 2
+        })
+      }
     } catch {
       box.createDiv({ text: 'Файл недоступен' })
     }
@@ -421,7 +436,7 @@ export default class Margins extends Plugin {
       !this.panel ||
       cm !== this.cm ||
       !this.selected ||
-      !cm.state.field(editorLivePreviewField, false)
+      !(cm.state.field(editorLivePreviewField, false) ?? cm.dom.closest('.is-live-preview'))
     )
       return Decoration.none
     const ranges = this.selected.places.filter(
@@ -685,11 +700,11 @@ class Panel {
       this.related()
     })
     this.clear = action(bar, 'Снять выбор', 'circle-slash', () => host.choose())
-    action(bar, 'Добавить примечание', 'plus', () => host.add())
+    action(bar, 'Добавить подклейку', 'plus', () => host.add())
     action(bar, 'Свернуть панель', 'panel-right-close', () => host.toggle())
     this.upper = this.el.createDiv('mm-upper')
     const tabs = this.el.createDiv('mm-tabs')
-    for (const k of ['Примечания', 'Запчасти'] as const) {
+    for (const k of ['Подклейки', 'Запчасти'] as const) {
       const b = tabs.createEl('button', { text: k })
       b.onclick = () => {
         if (host.kind !== k) {
@@ -775,7 +790,7 @@ class Panel {
       this.stage.createDiv({
         cls: 'mm-empty',
         text:
-          h.kind === 'Примечания'
+          h.kind === 'Подклейки'
             ? 'Поставь курсор в тексте и нажми «+».'
             : 'Выдели текст и вызови команду для запчастей.',
       })
@@ -823,7 +838,7 @@ class Panel {
         this.related()
       }
       const box = this.upper.createDiv('mm-preview')
-      void h.describe(p, box, true)
+      void h.describe(p, box, 'preview')
       return
     }
     const list = c.places.slice().sort((a, b) => Number(a === h.origin) - Number(b === h.origin))
@@ -832,7 +847,7 @@ class Panel {
       const a = item.createDiv('mm-place-text')
       if (p === h.origin) a.createDiv({ cls: 'mm-info', text: 'Текущее место' })
       a.onclick = () => h.jump(c, p)
-      void h.describe(p, a, false)
+      void h.describe(p, a, 'short')
       const tools = item.createDiv('mm-tools')
       if (!p.title && p.path === h.path)
         action(tools, 'Перенести к названию заметки', 'heading', () =>
@@ -845,7 +860,7 @@ class Panel {
     if (!list.length)
       this.upper.createDiv({
         cls: 'mm-info',
-        text: 'Привязок нет. Поставь курсор и вызови «Связать с активным примечанием».',
+        text: 'Привязок нет. Поставь курсор и вызови «Связать с активной подклейкой».',
       })
   }
   edit(c: Card) {
@@ -875,30 +890,58 @@ class Panel {
       const base = cm.documentTop - top
       const inset = top - cm.scrollDOM.getBoundingClientRect().top
       const visibleHeight = this.list.clientHeight
+      const width = Math.max(1, this.stage.clientWidth - 18)
       const items = Array.from(this.rows, ([c, row]) => {
         const p = this.primary(c)
         let y = Infinity
+        let line: number | null = null
         if (p && !p.lost && p.from <= cm.state.doc.length) {
           if (p.title) {
+            line = -1
             const inline = cm.scrollDOM.querySelector<HTMLElement>('.inline-title')
             y = inline?.getClientRects().length
               ? inline.getBoundingClientRect().top - top
               : 6 - cm.scrollDOM.scrollTop
           } else {
+            line = cm.state.doc.lineAt(p.from).number
             const rect = cm.coordsAtPos(p.from)
             y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top
           }
-          if (y < 6 && y + inset >= 0) y = 6
-          else if (y + inset < 0) y += inset
         }
-        return { row, y, h: row.el.offsetHeight, at: p?.title ? -1 : (p?.from ?? Infinity) }
-      }).sort((a, b) => a.y - b.y || a.at - b.at)
-      let end = -Infinity
-      for (const { row, y, h } of items) {
-        const offset = Math.max(end, Number.isFinite(y) ? y : 10)
-        row.el.style.top = Math.round(offset) + 'px'
-        end = offset + h + 8
+        return {
+          row,
+          y,
+          line,
+          at: line === null ? Infinity : p?.title ? -1 : (p?.from ?? Infinity),
+        }
+      }).sort((a, b) => a.at - b.at)
+      const rows = bands(
+        items,
+        width,
+        Math.max(240, cm.defaultCharacterWidth * 26),
+        cm.defaultLineHeight * 0.45,
+      )
+      // Assign widths first. Measure wrapped text at the new width before
+      // positioning later rows, even during a drag or while typing.
+      for (const band of rows) {
+        const w = (width + 8) / band.columns - 8
+        band.items.forEach(({ row }, i) => {
+          row.el.style.left = 9 + i * (w + 8) + 'px'
+          row.el.style.width = w + 'px'
+        })
       }
+      const heights = rows.map((b) =>
+        b.items.reduce((height, item) => Math.max(height, item.row.el.offsetHeight), 0),
+      )
+      let end = -Infinity
+      rows.forEach((band, i) => {
+        let y = band.items[0].y
+        if (y < 6 && y + inset >= 0) y = 6
+        else if (y + inset < 0) y += inset
+        const offset = Math.round(Math.max(end, Number.isFinite(y) ? y : 10))
+        for (const { row } of band.items) row.el.style.top = offset + 'px'
+        end = offset + heights[i] + 8
+      })
       this.stage.style.height = Math.max(visibleHeight, Number.isFinite(end) ? end : 0) + 'px'
     })
   }
@@ -930,7 +973,6 @@ class Row {
       h.placesOpen = true
       h.choose(c, panel.primary(c))
     })
-    action(head, 'Редактировать', 'pencil', () => this.edit())
     this.warning = this.el.createDiv('mm-warning')
     this.body = this.el.createDiv('mm-body')
     this.body.addEventListener(
@@ -949,7 +991,21 @@ class Row {
     this.el.onclick = (e) => {
       if (h.selected !== c) h.choose(c, panel.primary(c))
       if ((e.target as HTMLElement).closest('a,button,input,textarea')) return
-      if (this.body.contains(e.target as Node)) this.edit()
+      if (this.body.contains(e.target as Node)) {
+        const caret = this.body.ownerDocument.caretRangeFromPoint(e.clientX, e.clientY)
+        let offset: number | undefined
+        if (
+          caret &&
+          this.body.contains(caret.startContainer) &&
+          caret.startContainer.nodeType === 3
+        ) {
+          const fragment = caret.startContainer.textContent ?? ''
+          const start = c.text.indexOf(fragment)
+          if (start >= 0 && start === c.text.lastIndexOf(fragment))
+            offset = start + caret.startOffset
+        }
+        this.edit(offset)
+      }
     }
   }
   render() {
@@ -957,12 +1013,19 @@ class Row {
       h = panel.host,
       p = panel.primary(c)
     const local = c.places.filter((q) => q.path === h.path)
+    let label = p?.quote
+    if (p && !p.title && p.from === p.to) {
+      const context = p.left + p.right
+      label = wordRanges(context, p.left.length)
+        .map((r) => context.slice(r.from, r.to))
+        .join(' ')
+    }
     this.title.setText(
       c.kind === 'Запчасти'
         ? new Date(c.created).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
         : (p?.title
             ? 'Название заметки'
-            : (p?.quote || p?.right || p?.left || 'Примечание').slice(0, 40)) +
+            : (label || p?.right || p?.left || 'Подклейка').slice(0, 40)) +
             (c.places.length > 1 ? ' · ' + c.places.length : ''),
     )
     this.warning.empty()
@@ -995,7 +1058,7 @@ class Row {
     this.component?.unload()
     this.body.empty()
     if (!c.text) {
-      this.body.setText('Напиши примечание…')
+      this.body.setText('Напиши подклейку…')
       return
     }
     this.component = new Component()
@@ -1003,7 +1066,7 @@ class Row {
     const target = this.body.createDiv('markdown-rendered')
     void MarkdownRenderer.render(h.app, c.text, target, c.path, this.component)
   }
-  edit() {
+  edit(offset?: number) {
     const { panel, c } = this,
       h = panel.host
     if (h.selected !== c) h.choose(c, panel.primary(c))
@@ -1013,7 +1076,7 @@ class Row {
     this.last = undefined
     c.editing = true
     const input = (this.input = this.body.createEl('textarea', {
-      attr: { rows: '1', placeholder: 'Напиши примечание…' },
+      attr: { rows: '1', placeholder: 'Напиши подклейку…' },
     }))
     input.onfocus = () => {
       if (h.selected !== c) h.choose(c, panel.primary(c))
@@ -1044,6 +1107,7 @@ class Row {
       panel.layout()
     }
     input.focus({ preventScroll: true })
+    if (offset != null) input.setSelectionRange(offset, offset)
     size()
   }
   destroy() {

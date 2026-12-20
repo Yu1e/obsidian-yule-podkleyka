@@ -1,7 +1,7 @@
 import { type Place } from './anchors.ts'
 
 export const ROOT = 'Поля рукописи'
-export type Kind = 'Примечания' | 'Запчасти'
+export type Kind = 'Подклейки' | 'Запчасти'
 export interface RecordData {
   path: string
   kind: Kind
@@ -9,6 +9,8 @@ export interface RecordData {
   places: Place[]
   home: string
 }
+// Read pre-0.1.3 card metadata without moving any existing Markdown files.
+type StoredRecord = Omit<RecordData, 'kind'> & { kind: Kind | 'Примечания' }
 export interface Card extends RecordData {
   text: string
   base: string | null
@@ -33,9 +35,13 @@ export class Notebook {
     this.io = io
     this.alert = alert
   }
-  async load(rows: RecordData[]) {
+  async load(rows: StoredRecord[]) {
     this.cards = await Promise.all(
-      rows.map(async (row) => {
+      rows.map(async (saved) => {
+        const row: RecordData = {
+          ...saved,
+          kind: saved.kind === 'Примечания' ? 'Подклейки' : saved.kind,
+        }
         try {
           const text = await this.io.read(row.path)
           return { ...row, text, base: text }
@@ -45,7 +51,7 @@ export class Notebook {
       }),
     )
   }
-  add(anchor: Place, kind: Kind = 'Примечания', text = '') {
+  add(anchor: Place, kind: Kind = 'Подклейки', text = '') {
     const created = Date.now()
     const date = new Date(created).toISOString().replaceAll(':', '-').replace('T', ' ').slice(0, 19)
     const path = ROOT + '/' + kind + '/' + date + ' ' + crypto.randomUUID().slice(0, 12) + '.md'
@@ -102,7 +108,7 @@ export class Notebook {
       if (
         c.problem ||
         c.text === c.base ||
-        (c.base === null && !c.text.trim() && c.kind === 'Примечания')
+        (c.base === null && !c.text.trim() && c.kind === 'Подклейки')
       )
         return
       const text = c.text
@@ -123,7 +129,7 @@ export class Notebook {
   }
   flush() {
     for (const c of this.cards.slice()) {
-      if (c.base === null && !c.text.trim() && c.kind === 'Примечания' && !c.problem) {
+      if (c.base === null && !c.text.trim() && c.kind === 'Подклейки' && !c.problem) {
         clearTimeout(c.timer)
         this.cards.splice(this.cards.indexOf(c), 1)
       } else if (c.text !== c.base) this.save(c)

@@ -170,6 +170,25 @@ function wordRanges(line, offset, start = 0) {
   return ranges;
 }
 
+// layout.ts
+function bands(items, width, minimum, tolerance) {
+  const capacity = Math.max(1, Math.floor((width + 8) / (minimum + 8)));
+  const result = [];
+  for (let i = 0; i < items.length; ) {
+    const first = items[i];
+    let end = i + 1;
+    while (end < items.length && first.line !== null && first.line === items[end].line && Math.abs(first.y - items[end].y) <= tolerance)
+      end++;
+    const columns = Math.min(capacity, end - i);
+    while (i < end) {
+      const stop = Math.min(end, i + columns);
+      result.push({ items: items.slice(i, stop), columns });
+      i = stop;
+    }
+  }
+  return result;
+}
+
 // store.ts
 var ROOT = "\u041F\u043E\u043B\u044F \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438";
 var Notebook = class {
@@ -184,7 +203,11 @@ var Notebook = class {
   }
   async load(rows) {
     this.cards = await Promise.all(
-      rows.map(async (row) => {
+      rows.map(async (saved) => {
+        const row = {
+          ...saved,
+          kind: saved.kind === "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F" ? "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" : saved.kind
+        };
         try {
           const text = await this.io.read(row.path);
           return { ...row, text, base: text };
@@ -194,7 +217,7 @@ var Notebook = class {
       })
     );
   }
-  add(anchor, kind = "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F", text = "") {
+  add(anchor, kind = "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438", text = "") {
     const created = Date.now();
     const date = new Date(created).toISOString().replaceAll(":", "-").replace("T", " ").slice(0, 19);
     const path = ROOT + "/" + kind + "/" + date + " " + crypto.randomUUID().slice(0, 12) + ".md";
@@ -246,7 +269,7 @@ var Notebook = class {
   save(c) {
     clearTimeout(c.timer);
     return this.enqueue(async () => {
-      if (c.problem || c.text === c.base || c.base === null && !c.text.trim() && c.kind === "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F")
+      if (c.problem || c.text === c.base || c.base === null && !c.text.trim() && c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438")
         return;
       const text = c.text;
       try {
@@ -266,7 +289,7 @@ var Notebook = class {
   }
   flush() {
     for (const c of this.cards.slice()) {
-      if (c.base === null && !c.text.trim() && c.kind === "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F" && !c.problem) {
+      if (c.base === null && !c.text.trim() && c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" && !c.problem) {
         clearTimeout(c.timer);
         this.cards.splice(this.cards.indexOf(c), 1);
       } else if (c.text !== c.base) this.save(c);
@@ -316,7 +339,7 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "shown", false);
     __publicField(this, "selected");
     __publicField(this, "origin");
-    __publicField(this, "kind", "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F");
+    __publicField(this, "kind", "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438");
     __publicField(this, "panel");
     __publicField(this, "width", 320);
     __publicField(this, "placesOpen", false);
@@ -397,7 +420,7 @@ var Margins = class extends import_obsidian.Plugin {
           }
           update(u) {
             if (u.docChanged) host.changed(u);
-            if (u.docChanged || u.viewportChanged || u.transactions.some((t) => t.effects.some((e) => e.is(redraw))))
+            if (u.docChanged || u.viewportChanged || u.focusChanged || u.startState.field(import_obsidian.editorLivePreviewField, false) !== u.state.field(import_obsidian.editorLivePreviewField, false) || u.transactions.some((t) => t.effects.some((e) => e.is(redraw))))
               this.decorations = host.marks(u.view);
             if (u.view === host.cm && (u.docChanged || u.geometryChanged || u.viewportChanged))
               host.panel?.layout();
@@ -467,9 +490,9 @@ var Margins = class extends import_obsidian.Plugin {
         }
       });
     };
-    command("add", "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435", () => this.add());
+    command("add", "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", () => this.add());
     command("toggle", "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0438\u043B\u0438 \u0441\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", () => this.toggle());
-    command("link", "\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u043C \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435\u043C", () => this.link());
+    command("link", "\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u043E\u0439", () => this.link());
     command("cut", "\u0421\u043D\u044F\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438", () => this.spare(true));
     command("copy", "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438 \u043F\u0435\u0440\u0435\u0434 \u043F\u0440\u0430\u0432\u043A\u043E\u0439", () => this.spare(false));
   }
@@ -508,11 +531,11 @@ var Margins = class extends import_obsidian.Plugin {
           attr: { title: "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043C\u0435\u0441\u0442\u043E \u0432 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438" }
         });
         link.onclick = () => void this.openSource(card, p);
-        void this.describe(p, link, false);
+        void this.describe(p, link, "source");
       }
     }
   }
-  async describe(p, box, full) {
+  async describe(p, box, mode) {
     box.createEl("strong", { text: p.path.slice(0, -3) });
     try {
       const f = this.file(p.path);
@@ -537,7 +560,8 @@ var Margins = class extends import_obsidian.Plugin {
         cls: "mm-info",
         text: (heading ? heading.heading + " \xB7 " : "") + "\u0421\u0442\u0440\u043E\u043A\u0430 " + (line + 1)
       });
-      const n = full ? 450 : 42;
+      const n = mode === "source" ? 320 : mode === "preview" ? 450 : 42;
+      const limit = mode === "source" ? 240 : mode === "preview" ? Infinity : 90;
       const text = box.createDiv("mm-fragment");
       const start = q.from === 0 ? 0 : doc.lastIndexOf("\n", q.from - 1) + 1;
       const end = doc.indexOf("\n", q.from);
@@ -547,11 +571,20 @@ var Margins = class extends import_obsidian.Plugin {
       for (const r of ranges) {
         text.appendText(doc.slice(pos, r.from));
         text.createEl("mark", {
-          text: doc.slice(r.from, full ? r.to : Math.min(r.to, r.from + 90)) + (r.to - r.from > 90 && !full ? "\u2026" : "")
+          text: doc.slice(r.from, Math.min(r.to, r.from + limit)) + (r.to - r.from > limit ? "\u2026" : "")
         });
         pos = r.to;
       }
       text.appendText(doc.slice(pos, pos + n) + (doc.length > pos + n ? "\u2026" : ""));
+      if (mode === "source" && box === box.parentElement?.querySelector(".mm-source")) {
+        requestAnimationFrame(() => {
+          const list = box.parentElement, mark = text.querySelector("mark");
+          if (!list?.isConnected || !mark || list.scrollTop || !list.clientHeight) return;
+          const delta = mark.getBoundingClientRect().top - list.getBoundingClientRect().top;
+          if (delta + mark.clientHeight > list.clientHeight)
+            list.scrollTop = delta - list.clientHeight / 2;
+        });
+      }
     } catch {
       box.createDiv({ text: "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" });
     }
@@ -646,7 +679,7 @@ var Margins = class extends import_obsidian.Plugin {
       });
   }
   marks(cm) {
-    if (!this.panel || cm !== this.cm || !this.selected || !cm.state.field(import_obsidian.editorLivePreviewField, false))
+    if (!this.panel || cm !== this.cm || !this.selected || !(cm.state.field(import_obsidian.editorLivePreviewField, false) ?? cm.dom.closest(".is-live-preview")))
       return import_view.Decoration.none;
     const ranges = this.selected.places.filter(
       (p) => !p.title && p.path === this.path && !p.lost && p.to <= cm.state.doc.length
@@ -889,11 +922,11 @@ var Panel = class {
       this.related();
     });
     this.clear = action(bar, "\u0421\u043D\u044F\u0442\u044C \u0432\u044B\u0431\u043E\u0440", "circle-slash", () => host.choose());
-    action(bar, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "plus", () => host.add());
+    action(bar, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "plus", () => host.add());
     action(bar, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.toggle());
     this.upper = this.el.createDiv("mm-upper");
     const tabs = this.el.createDiv("mm-tabs");
-    for (const k of ["\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438"]) {
+    for (const k of ["\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438", "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438"]) {
       const b = tabs.createEl("button", { text: k });
       b.onclick = () => {
         if (host.kind !== k) {
@@ -959,7 +992,7 @@ var Panel = class {
     if (!cards.length)
       this.stage.createDiv({
         cls: "mm-empty",
-        text: h.kind === "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F" ? "\u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u0432 \u0442\u0435\u043A\u0441\u0442\u0435 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB+\xBB." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \u0434\u043B\u044F \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0435\u0439."
+        text: h.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" ? "\u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u0432 \u0442\u0435\u043A\u0441\u0442\u0435 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB+\xBB." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \u0434\u043B\u044F \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0435\u0439."
       });
     for (const c of cards) {
       let row = this.rows.get(c);
@@ -1004,7 +1037,7 @@ var Panel = class {
         this.related();
       };
       const box = this.upper.createDiv("mm-preview");
-      void h.describe(p, box, true);
+      void h.describe(p, box, "preview");
       return;
     }
     const list = c.places.slice().sort((a, b) => Number(a === h.origin) - Number(b === h.origin));
@@ -1013,7 +1046,7 @@ var Panel = class {
       const a = item.createDiv("mm-place-text");
       if (p === h.origin) a.createDiv({ cls: "mm-info", text: "\u0422\u0435\u043A\u0443\u0449\u0435\u0435 \u043C\u0435\u0441\u0442\u043E" });
       a.onclick = () => h.jump(c, p);
-      void h.describe(p, a, false);
+      void h.describe(p, a, "short");
       const tools = item.createDiv("mm-tools");
       if (!p.title && p.path === h.path)
         action(
@@ -1029,7 +1062,7 @@ var Panel = class {
     if (!list.length)
       this.upper.createDiv({
         cls: "mm-info",
-        text: "\u041F\u0440\u0438\u0432\u044F\u0437\u043E\u043A \u043D\u0435\u0442. \u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \xAB\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u043C \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435\u043C\xBB."
+        text: "\u041F\u0440\u0438\u0432\u044F\u0437\u043E\u043A \u043D\u0435\u0442. \u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \xAB\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u043E\u0439\xBB."
       });
   }
   edit(c) {
@@ -1055,28 +1088,54 @@ var Panel = class {
       const base = cm.documentTop - top;
       const inset = top - cm.scrollDOM.getBoundingClientRect().top;
       const visibleHeight = this.list.clientHeight;
+      const width = Math.max(1, this.stage.clientWidth - 18);
       const items = Array.from(this.rows, ([c, row]) => {
         const p = this.primary(c);
         let y = Infinity;
+        let line = null;
         if (p && !p.lost && p.from <= cm.state.doc.length) {
           if (p.title) {
+            line = -1;
             const inline = cm.scrollDOM.querySelector(".inline-title");
             y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : 6 - cm.scrollDOM.scrollTop;
           } else {
+            line = cm.state.doc.lineAt(p.from).number;
             const rect = cm.coordsAtPos(p.from);
             y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top;
           }
-          if (y < 6 && y + inset >= 0) y = 6;
-          else if (y + inset < 0) y += inset;
         }
-        return { row, y, h: row.el.offsetHeight, at: p?.title ? -1 : p?.from ?? Infinity };
-      }).sort((a, b) => a.y - b.y || a.at - b.at);
-      let end = -Infinity;
-      for (const { row, y, h } of items) {
-        const offset = Math.max(end, Number.isFinite(y) ? y : 10);
-        row.el.style.top = Math.round(offset) + "px";
-        end = offset + h + 8;
+        return {
+          row,
+          y,
+          line,
+          at: line === null ? Infinity : p?.title ? -1 : p?.from ?? Infinity
+        };
+      }).sort((a, b) => a.at - b.at);
+      const rows = bands(
+        items,
+        width,
+        Math.max(240, cm.defaultCharacterWidth * 26),
+        cm.defaultLineHeight * 0.45
+      );
+      for (const band of rows) {
+        const w = (width + 8) / band.columns - 8;
+        band.items.forEach(({ row }, i) => {
+          row.el.style.left = 9 + i * (w + 8) + "px";
+          row.el.style.width = w + "px";
+        });
       }
+      const heights = rows.map(
+        (b) => b.items.reduce((height, item) => Math.max(height, item.row.el.offsetHeight), 0)
+      );
+      let end = -Infinity;
+      rows.forEach((band, i) => {
+        let y = band.items[0].y;
+        if (y < 6 && y + inset >= 0) y = 6;
+        else if (y + inset < 0) y += inset;
+        const offset = Math.round(Math.max(end, Number.isFinite(y) ? y : 10));
+        for (const { row } of band.items) row.el.style.top = offset + "px";
+        end = offset + heights[i] + 8;
+      });
       this.stage.style.height = Math.max(visibleHeight, Number.isFinite(end) ? end : 0) + "px";
     });
   }
@@ -1107,7 +1166,6 @@ var Row = class {
       h.placesOpen = true;
       h.choose(c, panel.primary(c));
     });
-    action(head, "\u0420\u0435\u0434\u0430\u043A\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C", "pencil", () => this.edit());
     this.warning = this.el.createDiv("mm-warning");
     this.body = this.el.createDiv("mm-body");
     this.body.addEventListener(
@@ -1126,14 +1184,29 @@ var Row = class {
     this.el.onclick = (e) => {
       if (h.selected !== c) h.choose(c, panel.primary(c));
       if (e.target.closest("a,button,input,textarea")) return;
-      if (this.body.contains(e.target)) this.edit();
+      if (this.body.contains(e.target)) {
+        const caret = this.body.ownerDocument.caretRangeFromPoint(e.clientX, e.clientY);
+        let offset;
+        if (caret && this.body.contains(caret.startContainer) && caret.startContainer.nodeType === 3) {
+          const fragment = caret.startContainer.textContent ?? "";
+          const start = c.text.indexOf(fragment);
+          if (start >= 0 && start === c.text.lastIndexOf(fragment))
+            offset = start + caret.startOffset;
+        }
+        this.edit(offset);
+      }
     };
   }
   render() {
     const { c, panel } = this, h = panel.host, p = panel.primary(c);
     const local = c.places.filter((q) => q.path === h.path);
+    let label = p?.quote;
+    if (p && !p.title && p.from === p.to) {
+      const context = p.left + p.right;
+      label = wordRanges(context, p.left.length).map((r) => context.slice(r.from, r.to)).join(" ");
+    }
     this.title.setText(
-      c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? new Date(c.created).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : (p?.title ? "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043C\u0435\u0442\u043A\u0438" : (p?.quote || p?.right || p?.left || "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435").slice(0, 40)) + (c.places.length > 1 ? " \xB7 " + c.places.length : "")
+      c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? new Date(c.created).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : (p?.title ? "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043C\u0435\u0442\u043A\u0438" : (label || p?.right || p?.left || "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430").slice(0, 40)) + (c.places.length > 1 ? " \xB7 " + c.places.length : "")
     );
     this.warning.empty();
     const lost = local.find((q) => q.lost);
@@ -1165,7 +1238,7 @@ var Row = class {
     this.component?.unload();
     this.body.empty();
     if (!c.text) {
-      this.body.setText("\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435\u2026");
+      this.body.setText("\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443\u2026");
       return;
     }
     this.component = new import_obsidian.Component();
@@ -1173,7 +1246,7 @@ var Row = class {
     const target = this.body.createDiv("markdown-rendered");
     void import_obsidian.MarkdownRenderer.render(h.app, c.text, target, c.path, this.component);
   }
-  edit() {
+  edit(offset) {
     const { panel, c } = this, h = panel.host;
     if (h.selected !== c) h.choose(c, panel.primary(c));
     if (this.input) return;
@@ -1182,7 +1255,7 @@ var Row = class {
     this.last = void 0;
     c.editing = true;
     const input = this.input = this.body.createEl("textarea", {
-      attr: { rows: "1", placeholder: "\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435\u2026" }
+      attr: { rows: "1", placeholder: "\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443\u2026" }
     });
     input.onfocus = () => {
       if (h.selected !== c) h.choose(c, panel.primary(c));
@@ -1213,6 +1286,7 @@ var Row = class {
       panel.layout();
     };
     input.focus({ preventScroll: true });
+    if (offset != null) input.setSelectionRange(offset, offset);
     size();
   }
   destroy() {

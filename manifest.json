@@ -1,9 +1,9 @@
 {
   "id": "yule-podkleyka",
   "name": "yule-podkleyka",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "minAppVersion": "1.6.0",
-  "description": "Примечания к главам, связанные места и запчасти в правой колонке редактора.",
+  "description": "Подклейки к главам, связанные места и запчасти в правой колонке редактора.",
   "author": "Yule",
   "isDesktopOnly": true
 }
