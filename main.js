@@ -287,6 +287,18 @@ var Notebook = class {
       }
     });
   }
+  async remove(c) {
+    if (c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" || !this.cards.includes(c)) return;
+    await this.save(c);
+    await this.enqueue(async () => {
+      if (!this.cards.includes(c)) return;
+      if (c.problem || c.editing || c.base !== null && c.text !== c.base)
+        throw Error("\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C \u0438\u043B\u0438 \u043D\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430. \u041F\u0440\u043E\u0432\u0435\u0440\u044C \u0435\u0451 \u043F\u0435\u0440\u0435\u0434 \u0443\u0434\u0430\u043B\u0435\u043D\u0438\u0435\u043C.");
+      if (c.base !== null) await this.io.trash(c.path, c.base);
+      this.cards = this.cards.filter((item) => item !== c);
+      await this.writeIndex();
+    });
+  }
   flush() {
     for (const c of this.cards.slice()) {
       if (c.base === null && !c.text.trim() && c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" && !c.problem) {
@@ -380,6 +392,15 @@ var Margins = class extends import_obsidian.Plugin {
     const vault = this.app.vault, ws = this.app.workspace;
     const data = await this.loadData();
     this.width = data?.width ?? 320;
+    const checkVersion = (file, current, base) => {
+      if (current !== base)
+        throw Error("\u0424\u0430\u0439\u043B \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0432\u0440\u0443\u0447\u043D\u0443\u044E. \u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439 \u0432\u0432\u043E\u0434 \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u043E\u0439 \u0444\u0430\u0439\u043B\u0430.");
+      for (const leaf of ws.getLeavesOfType("markdown")) {
+        const v = leaf.view;
+        if (v instanceof import_obsidian.MarkdownView && v.file === file && v.getMode() === "source" && v.editor.getValue() !== norm(base))
+          throw Error("\u0412 \u043E\u0442\u043A\u0440\u044B\u0442\u043E\u043C \u0444\u0430\u0439\u043B\u0435 \u0435\u0441\u0442\u044C \u043F\u0440\u0430\u0432\u043A\u0438. \u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439 \u0432\u0432\u043E\u0434 \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u043E\u0439 \u0444\u0430\u0439\u043B\u0430.");
+      }
+    };
     this.book = new Notebook(
       {
         read: (path) => vault.read(this.file(path)),
@@ -391,16 +412,17 @@ var Margins = class extends import_obsidian.Plugin {
         update: async (path, base, text) => {
           const file = this.file(path);
           const guard = (current) => {
-            if (current !== base)
-              throw Error("\u0424\u0430\u0439\u043B \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0432\u0440\u0443\u0447\u043D\u0443\u044E. \u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439 \u0432\u0432\u043E\u0434 \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u043E\u0439 \u0444\u0430\u0439\u043B\u0430.");
-            for (const leaf of ws.getLeavesOfType("markdown")) {
-              const v = leaf.view;
-              if (v instanceof import_obsidian.MarkdownView && v.file === file && v.getMode() === "source" && v.editor.getValue() !== norm(base))
-                throw Error("\u0412 \u043E\u0442\u043A\u0440\u044B\u0442\u043E\u043C \u0444\u0430\u0439\u043B\u0435 \u0435\u0441\u0442\u044C \u043F\u0440\u0430\u0432\u043A\u0438. \u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439 \u0432\u0432\u043E\u0434 \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u043E\u0439 \u0444\u0430\u0439\u043B\u0430.");
-            }
+            checkVersion(file, current, base);
             return text;
           };
           await vault.process(file, guard);
+        },
+        trash: async (path, base) => {
+          const file = this.file(path);
+          checkVersion(file, await vault.read(file), base);
+          if (this.file(path) !== file || file.extension !== "md" || this.book.cards.some((c) => c.places.some((p) => p.path === path)))
+            throw Error("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u043F\u0443\u0442\u044C \u043A \u0444\u0430\u0439\u043B\u0443 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438.");
+          await vault.trash(file, false);
         },
         index: (rows) => this.saveData({ rows, width: this.width })
       },
@@ -786,6 +808,35 @@ var Margins = class extends import_obsidian.Plugin {
     this.syncSources(true);
     this.panel?.render();
   }
+  confirmRemoval(c) {
+    if (!this.book.cards.includes(c) || c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") return;
+    const dialog = new import_obsidian.Modal(this.app);
+    dialog.titleEl.setText("\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443?");
+    const body = dialog.contentEl;
+    body.createEl("p", { text: c.text.slice(0, 120) + (c.text.length > 120 ? "\u2026" : "") });
+    body.createEl("p", {
+      text: "\u0424\u0430\u0439\u043B \u043F\u043E\u043F\u0430\u0434\u0451\u0442 \u0432 \u043A\u043E\u0440\u0437\u0438\u043D\u0443 \u041E\u0431\u0441\u0438\u0434\u0438\u0430\u043D\u0430. \u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0438\u0441\u0447\u0435\u0437\u043D\u0435\u0442 \u0438\u0437 \u0432\u0441\u0435\u0445 \u0433\u043B\u0430\u0432. \u041F\u0440\u0438\u0432\u044F\u0437\u043E\u043A \u043A \u0443\u0434\u0430\u043B\u0435\u043D\u0438\u044E \u2014 " + c.places.length + ". \u0422\u0435\u043A\u0441\u0442 \u0433\u043B\u0430\u0432 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0441\u044F."
+    });
+    const actions = body.createDiv("modal-button-container");
+    const cancel = actions.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0430" });
+    cancel.onclick = () => dialog.close();
+    const remove = actions.createEl("button", { cls: "mod-warning", text: "\u0412 \u043A\u043E\u0440\u0437\u0438\u043D\u0443" });
+    remove.onclick = async () => {
+      remove.disabled = true;
+      dialog.close();
+      try {
+        await this.book.remove(c);
+      } catch {
+      }
+      if (!this.book.cards.includes(c)) {
+        if (this.selected === c) this.choose();
+        this.syncSources(true);
+        this.panel?.render();
+      }
+    };
+    dialog.open();
+    cancel.focus();
+  }
   unlink(c, p) {
     c.places = c.places.filter((q) => q !== p);
     if (!c.places.length) c.home = this.path;
@@ -1166,6 +1217,8 @@ var Row = class {
       h.placesOpen = true;
       h.choose(c, panel.primary(c));
     });
+    if (c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438")
+      action(head, "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "trash-2", () => h.confirmRemoval(c));
     this.warning = this.el.createDiv("mm-warning");
     this.body = this.el.createDiv("mm-body");
     this.body.addEventListener(

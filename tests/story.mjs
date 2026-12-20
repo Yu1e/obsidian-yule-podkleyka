@@ -159,3 +159,55 @@ test('Стирание по буквам и одно Undo для выделен�
     assert.deepEqual(point, place('A', text, 7, 7, point.id))
   }
 })
+
+test('Корзина получает последнюю правку и удаляет одну подклейку из всех глав', async () => {
+  const files = new Map(),
+    trash = new Map()
+  let rows
+  const book = new Notebook(
+    {
+      create: (path, text) => files.set(path, text),
+      update: (path, base, text) => files.set(path, text),
+      trash: (path, base) => {
+        assert.equal(files.get(path), base)
+        trash.set(path, base)
+        files.delete(path)
+      },
+      index: (data) => (rows = data),
+    },
+    assert.fail,
+  )
+  const c = book.add(place('A', 'A001', 1))
+  c.places.push(place('B', 'B002', 2))
+  const other = book.add(place('A', 'A001', 3), 'Запчасти', 'A001')
+  book.edit(c, '001')
+  await book.flush()
+  book.edit(c, '002')
+  await book.remove(c)
+  await book.remove(other)
+  assert.equal(trash.get(c.path), '002')
+  assert.equal(trash.size, 1)
+  assert.equal(files.get(other.path), 'A001')
+  assert.deepEqual(book.here('A'), [other])
+  assert.deepEqual(book.here('B'), [])
+  assert.deepEqual(
+    rows.map((r) => r.path),
+    [other.path],
+  )
+})
+test('Если корзина недоступна, карточка и связи остаются', async () => {
+  const book = new Notebook(
+    {
+      create: () => {},
+      index: () => {},
+      trash: () => {
+        throw Error('offline')
+      },
+    },
+    () => {},
+  )
+  const c = book.add(place('A', 'A001', 2), 'Подклейки', 'A001')
+  await assert.rejects(book.remove(c), /offline/)
+  assert.deepEqual(book.here('A'), [c])
+  assert.equal(c.places.length, 1)
+})

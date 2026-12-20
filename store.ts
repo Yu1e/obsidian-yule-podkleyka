@@ -22,6 +22,7 @@ export interface Storage {
   read(path: string): Promise<string>
   create(path: string, text: string): Promise<void>
   update(path: string, base: string, text: string): Promise<void>
+  trash(path: string, base: string): Promise<void>
   index(data: RecordData[]): Promise<void>
 }
 
@@ -125,6 +126,19 @@ export class Notebook {
         c.problem = 'Сохранение остановлено. ' + (e instanceof Error ? e.message : String(e))
         throw new Error(c.problem)
       }
+    })
+  }
+  async remove(c: Card) {
+    if (c.kind !== 'Подклейки' || !this.cards.includes(c)) return
+    // Finish pending autosaves before moving the only Markdown copy.
+    await this.save(c)
+    await this.enqueue(async () => {
+      if (!this.cards.includes(c)) return
+      if (c.problem || c.editing || (c.base !== null && c.text !== c.base))
+        throw Error('Подклейка изменилась или не сохранена. Проверь её перед удалением.')
+      if (c.base !== null) await this.io.trash(c.path, c.base)
+      this.cards = this.cards.filter((item) => item !== c)
+      await this.writeIndex()
     })
   }
   flush() {

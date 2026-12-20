@@ -1,6 +1,7 @@
 import {
   Plugin,
   MarkdownView,
+  Modal,
   Notice,
   TFile,
   editorInfoField,
@@ -90,6 +91,20 @@ export default class Margins extends Plugin {
       ws = this.app.workspace
     const data = await this.loadData()
     this.width = data?.width ?? 320
+    const checkVersion = (file: TFile, current: string, base: string) => {
+      if (current !== base)
+        throw Error('Файл изменён вручную. Скопируй ввод перед загрузкой файла.')
+      for (const leaf of ws.getLeavesOfType('markdown')) {
+        const v = leaf.view
+        if (
+          v instanceof MarkdownView &&
+          v.file === file &&
+          v.getMode() === 'source' &&
+          v.editor.getValue() !== norm(base)
+        )
+          throw Error('В открытом файле есть правки. Скопируй ввод перед загрузкой файла.')
+      }
+    }
     this.book = new Notebook(
       {
         read: (path) => vault.read(this.file(path)),
@@ -101,21 +116,21 @@ export default class Margins extends Plugin {
         update: async (path, base, text) => {
           const file = this.file(path)
           const guard = (current: string) => {
-            if (current !== base)
-              throw Error('Файл изменён вручную. Скопируй ввод перед загрузкой файла.')
-            for (const leaf of ws.getLeavesOfType('markdown')) {
-              const v = leaf.view
-              if (
-                v instanceof MarkdownView &&
-                v.file === file &&
-                v.getMode() === 'source' &&
-                v.editor.getValue() !== norm(base)
-              )
-                throw Error('В открытом файле есть правки. Скопируй ввод перед загрузкой файла.')
-            }
+            checkVersion(file, current, base)
             return text
           }
           await vault.process(file, guard)
+        },
+        trash: async (path, base) => {
+          const file = this.file(path)
+          checkVersion(file, await vault.read(file), base)
+          if (
+            this.file(path) !== file ||
+            file.extension !== 'md' ||
+            this.book.cards.some((c) => c.places.some((p) => p.path === path))
+          )
+            throw Error('Не удалось подтвердить путь к файлу подклейки.')
+          await vault.trash(file, false)
         },
         index: (rows) => this.saveData({ rows, width: this.width }),
       },
@@ -555,6 +570,39 @@ export default class Margins extends Plugin {
     this.syncSources(true)
     this.panel?.render()
   }
+  confirmRemoval(c: Card) {
+    if (!this.book.cards.includes(c) || c.kind !== 'Подклейки') return
+    const dialog = new Modal(this.app)
+    dialog.titleEl.setText('Удалить подклейку?')
+    const body = dialog.contentEl
+    body.createEl('p', { text: c.text.slice(0, 120) + (c.text.length > 120 ? '…' : '') })
+    body.createEl('p', {
+      text:
+        'Файл попадёт в корзину Обсидиана. Подклейка исчезнет из всех глав. Привязок к удалению — ' +
+        c.places.length +
+        '. Текст глав сохранится.',
+    })
+    const actions = body.createDiv('modal-button-container')
+    const cancel = actions.createEl('button', { text: 'Отмена' })
+    cancel.onclick = () => dialog.close()
+    const remove = actions.createEl('button', { cls: 'mod-warning', text: 'В корзину' })
+    remove.onclick = async () => {
+      remove.disabled = true
+      dialog.close()
+      try {
+        await this.book.remove(c)
+      } catch {
+        // Notebook.enqueue reports the reason via Notice.
+      }
+      if (!this.book.cards.includes(c)) {
+        if (this.selected === c) this.choose()
+        this.syncSources(true)
+        this.panel?.render()
+      }
+    }
+    dialog.open()
+    cancel.focus()
+  }
   unlink(c: Card, p: Place) {
     c.places = c.places.filter((q) => q !== p)
     if (!c.places.length) c.home = this.path
@@ -973,6 +1021,8 @@ class Row {
       h.placesOpen = true
       h.choose(c, panel.primary(c))
     })
+    if (c.kind === 'Подклейки')
+      action(head, 'Удалить подклейку', 'trash-2', () => h.confirmRemoval(c))
     this.warning = this.el.createDiv('mm-warning')
     this.body = this.el.createDiv('mm-body')
     this.body.addEventListener(
