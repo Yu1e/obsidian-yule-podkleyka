@@ -222,3 +222,8 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+.mm-title-active .markdown-source-view .inline-title,
+.mm-title-active .view-header-title {
+  background-color: var(--text-highlight-bg);
+  border-radius: var(--radius-s);
+}

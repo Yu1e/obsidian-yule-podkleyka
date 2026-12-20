@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ChangeSet } from '@codemirror/state'
-import { place, follow, resolve, wordRanges } from '../anchors.ts'
+import { place, titlePlace, follow, resolve, wordRanges } from '../anchors.ts'
 import { Notebook } from '../store.ts'
 globalThis.window = globalThis
 test('Две главы, быстрый переход, удаление второй метки T001 и Undo', async () => {
@@ -118,4 +118,44 @@ test('На границе и между словами отмечаются об
   }
   assert.deepEqual(wordRanges('  —  ', 1), [])
   assert.deepEqual(wordRanges('тест тест', 7), [{ from: 5, to: 9 }])
+})
+
+test('Название не зависит от совпадений, правок и удаления всего текста', () => {
+  const text = 'А001 А001'
+  const title = titlePlace('А001.md')
+  const body = place('А001.md', text, 1)
+  follow([title, body], text, '', ChangeSet.of({ from: 0, to: text.length }, text.length))
+  assert.equal(title.lost, false)
+  assert.equal(body.lost, true)
+  const saved = JSON.parse(JSON.stringify(title))
+  saved.path = 'Б002.md'
+  assert.equal(resolve(saved, 'Б002 Б002'), true)
+  assert.deepEqual(saved, { ...title, path: 'Б002.md' })
+  follow([title, body], '', text, ChangeSet.of({ from: 0, insert: text }, 0))
+  assert.equal(body.lost, false)
+  assert.equal(body.from, 1)
+})
+
+test('Стирание по буквам и одно Undo для выделения и точки внутри слова', () => {
+  const text = 'А001 Б002 Б002'
+  for (const back of [true, false]) {
+    let before = text
+    const selection = place('A', text, 5, 9),
+      point = place('A', text, 7)
+    for (let i = 0; i < 4; i++) {
+      const from = back ? 8 - i : 5
+      const after = before.slice(0, from) + before.slice(from + 1)
+      follow([selection, point], before, after, ChangeSet.of({ from, to: from + 1 }, before.length))
+      before = after
+    }
+    assert.ok(selection.lost && point.lost)
+    follow(
+      [selection, point],
+      before,
+      text,
+      ChangeSet.of({ from: 5, insert: 'Б002' }, before.length),
+    )
+    assert.deepEqual(selection, place('A', text, 5, 9, selection.id))
+    assert.deepEqual(point, place('A', text, 7, 7, point.id))
+  }
 })

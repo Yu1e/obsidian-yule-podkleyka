@@ -17,7 +17,7 @@ import {
   type DecorationSet,
 } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
-import { follow, place, resolve, stamp, wordRanges, type Place } from './anchors.ts'
+import { follow, place, titlePlace, resolve, stamp, wordRanges, type Place } from './anchors.ts'
 import { Notebook, ROOT, type Card, type Kind } from './store.ts'
 
 const redraw = StateEffect.define<null>()
@@ -48,6 +48,36 @@ export default class Margins extends Plugin {
   placesOpen = false
   preview?: Place
   frame = 0
+  private titleFocus?: HTMLElement
+  private trackFocus = (e: FocusEvent) => {
+    const target = e.target as HTMLElement
+    if (target.matches('.inline-title, .view-header-title')) this.titleFocus = target
+    else if (target.closest('.cm-content')) this.titleFocus = undefined
+  }
+  private inTitle() {
+    const container = this.view?.containerEl
+    if (!container) return false
+    const focused = container.ownerDocument.activeElement
+    if (
+      focused &&
+      container.contains(focused) &&
+      focused.matches('.inline-title, .view-header-title')
+    )
+      this.titleFocus = focused as HTMLElement
+    return !!this.titleFocus && container.contains(this.titleFocus) && !this.cm?.hasFocus
+  }
+  private detachTitle() {
+    this.view?.containerEl.removeEventListener('focusin', this.trackFocus)
+    this.view?.containerEl.removeClass('mm-title-active')
+    this.titleFocus = undefined
+  }
+  titleElement() {
+    const box = this.view?.containerEl
+    const inline = box?.querySelector<HTMLElement>('.inline-title')
+    return inline?.getClientRects().length
+      ? inline
+      : box?.querySelector<HTMLElement>('.view-header-title')
+  }
   sources = new Map<MarkdownView, { card: Card; el: HTMLElement }>()
   file(path: string) {
     const f = this.app.vault.getAbstractFileByPath(path)
@@ -146,6 +176,10 @@ export default class Margins extends Plugin {
           c.home = rename(c.home)
           for (const p of c.places) p.path = rename(p.path)
         }
+        if (this.view?.file?.path === rename(this.path)) {
+          this.path = this.view.file.path
+          this.panel?.render()
+        }
         this.book.schedule()
         this.syncSources(true)
         this.switchView()
@@ -230,6 +264,10 @@ export default class Margins extends Plugin {
     box.createEl('strong', { text: p.path.slice(0, -3) })
     try {
       const f = this.file(p.path)
+      if (p.title) {
+        box.createDiv({ cls: 'mm-info', text: 'Название заметки' })
+        return
+      }
       const open = this.app.workspace
         .getLeavesOfType('markdown')
         .map((leaf) => leaf.view)
@@ -320,10 +358,12 @@ export default class Margins extends Plugin {
     const path = v?.file?.path ?? ''
     if (this.view === v && this.path === path && (!this.panel || this.panel.el.isConnected)) return
     const old = this.cm
+    this.detachTitle()
     this.panel?.destroy()
     this.panel = undefined
     this.book.flush()
     this.view = v
+    v?.containerEl.addEventListener('focusin', this.trackFocus)
     this.path = path
     this.preview = undefined
     if (this.selected && !this.book.cards.includes(this.selected)) this.selected = undefined
@@ -353,7 +393,7 @@ export default class Margins extends Plugin {
       u.state.field(editorInfoField, false)?.file?.path !== this.path
     )
       return
-    const places = this.here()
+    const places = this.here().filter((p) => !p.title)
     if (!places.length) return
     const before = u.startState.doc.toString(),
       after = u.state.doc.toString()
@@ -366,6 +406,11 @@ export default class Margins extends Plugin {
     }
   }
   repaint(cm = this.cm) {
+    this.view?.containerEl.toggleClass(
+      'mm-title-active',
+      !!this.panel &&
+        !!this.selected?.places.some((p) => p.title && !p.lost && p.path === this.path),
+    )
     if (cm)
       queueMicrotask(() => {
         if (cm.dom.isConnected) cm.dispatch({ effects: redraw.of(null) })
@@ -380,7 +425,7 @@ export default class Margins extends Plugin {
     )
       return Decoration.none
     const ranges = this.selected.places.filter(
-      (p) => p.path === this.path && !p.lost && p.to <= cm.state.doc.length,
+      (p) => !p.title && p.path === this.path && !p.lost && p.to <= cm.state.doc.length,
     )
     const mark = Decoration.mark({ class: 'mm-highlight' })
     return Decoration.set(
@@ -393,6 +438,7 @@ export default class Margins extends Plugin {
     )
   }
   selection() {
+    if (this.inTitle()) return titlePlace(this.path)
     const { doc, selection } = this.cm!.state
     return place(this.path, doc.toString(), selection.main.from, selection.main.to)
   }
@@ -451,7 +497,8 @@ export default class Margins extends Plugin {
     this.panel = undefined
     this.book.flush()
     this.choose()
-    cm.focus()
+    if (this.inTitle()) this.titleFocus?.focus({ preventScroll: true })
+    else cm.focus()
     restore()
   }
   choose(c?: Card, p?: Place) {
@@ -482,10 +529,10 @@ export default class Margins extends Plugin {
     this.show()
     this.panel?.reveal(c)
   }
-  move(c: Card, p?: Place) {
-    const a = this.selection()
+  move(c: Card, p?: Place, a = this.selection()) {
     if (p) {
       delete p.removed
+      delete p.title
       Object.assign(p, a)
     } else c.places.push(a)
     this.choose(c, p ?? a)
@@ -509,6 +556,13 @@ export default class Margins extends Plugin {
       return
     }
     this.choose(c, p)
+    if (p.title) {
+      this.cm!.scrollDOM.scrollTop = 0
+      const title = this.titleElement()
+      if (title?.getClientRects().length) title.focus({ preventScroll: true })
+      else new Notice('Название заметки скрыто в настройках Обсидиана.')
+      return
+    }
     const cm = this.cm!
     cm.dispatch({
       selection: { anchor: p.from, head: p.to },
@@ -572,6 +626,7 @@ export default class Margins extends Plugin {
     }
   }
   onunload() {
+    this.detachTitle()
     for (const [view, { el }] of this.sources) {
       el.remove()
       view.contentEl.removeClass('mm-record')
@@ -695,7 +750,12 @@ class Panel {
       return current
     return c.places
       .filter((p) => p.path === this.host.path)
-      .sort((a, b) => Number(a.lost) - Number(b.lost) || a.from - b.from)[0]
+      .sort(
+        (a, b) =>
+          Number(a.lost) - Number(b.lost) ||
+          Number(!!b.title) - Number(!!a.title) ||
+          a.from - b.from,
+      )[0]
   }
   render() {
     const h = this.host
@@ -774,6 +834,10 @@ class Panel {
       a.onclick = () => h.jump(c, p)
       void h.describe(p, a, false)
       const tools = item.createDiv('mm-tools')
+      if (!p.title && p.path === h.path)
+        action(tools, 'Перенести к названию заметки', 'heading', () =>
+          h.move(c, p, titlePlace(h.path)),
+        )
       action(tools, 'Перенести сюда, к курсору или выделению', 'move', () => h.move(c, p))
       action(tools, 'Убрать эту привязку', 'unlink', () => h.unlink(c, p))
       if (p === h.origin) item.addClass('mm-origin')
@@ -815,12 +879,19 @@ class Panel {
         const p = this.primary(c)
         let y = Infinity
         if (p && !p.lost && p.from <= cm.state.doc.length) {
-          const rect = cm.coordsAtPos(p.from)
-          y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top
+          if (p.title) {
+            const inline = cm.scrollDOM.querySelector<HTMLElement>('.inline-title')
+            y = inline?.getClientRects().length
+              ? inline.getBoundingClientRect().top - top
+              : 6 - cm.scrollDOM.scrollTop
+          } else {
+            const rect = cm.coordsAtPos(p.from)
+            y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top
+          }
           if (y < 6 && y + inset >= 0) y = 6
           else if (y + inset < 0) y += inset
         }
-        return { row, y, h: row.el.offsetHeight, at: p?.from ?? Infinity }
+        return { row, y, h: row.el.offsetHeight, at: p?.title ? -1 : (p?.from ?? Infinity) }
       }).sort((a, b) => a.y - b.y || a.at - b.at)
       let end = -Infinity
       for (const { row, y, h } of items) {
@@ -889,12 +960,15 @@ class Row {
     this.title.setText(
       c.kind === 'Запчасти'
         ? new Date(c.created).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
-        : (p?.quote || p?.right || p?.left || 'Примечание').slice(0, 40) +
+        : (p?.title
+            ? 'Название заметки'
+            : (p?.quote || p?.right || p?.left || 'Примечание').slice(0, 40)) +
             (c.places.length > 1 ? ' · ' + c.places.length : ''),
     )
     this.warning.empty()
     const lost = local.find((q) => q.lost)
     if (!p || lost) {
+      if (lost?.removed) this.warning.createDiv({ text: 'Привязанный текст удалён' })
       const b = this.warning.createEl('button', { text: 'Перепривязать' })
       b.title = 'К курсору или выделению в рукописи'
       b.onclick = (e) => {

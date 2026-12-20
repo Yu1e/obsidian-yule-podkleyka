@@ -42,6 +42,20 @@ function stamp(text) {
 function place(path, doc, from, to = from, id = crypto.randomUUID()) {
   return capture({ path, id, from, to }, doc, stamp(doc));
 }
+function titlePlace(path) {
+  return {
+    id: crypto.randomUUID(),
+    path,
+    title: true,
+    from: 0,
+    to: 0,
+    left: "",
+    right: "",
+    quote: "",
+    stamp: "",
+    lost: false
+  };
+}
 function capture(p, doc, sig) {
   p.left = doc.slice(Math.max(0, p.from - 48), p.from);
   p.right = doc.slice(p.to, p.to + 48);
@@ -54,6 +68,10 @@ function capture(p, doc, sig) {
   return p;
 }
 function resolve(p, doc, sig = stamp(doc)) {
+  if (p.title) {
+    p.lost = false;
+    return true;
+  }
   if (p.stamp === sig) {
     p.lost = false;
     delete p.removed;
@@ -70,9 +88,34 @@ function resolve(p, doc, sig = stamp(doc)) {
   capture(p, doc, sig);
   return true;
 }
+var erasures = /* @__PURE__ */ new WeakMap();
+function pointWord(doc, pos) {
+  const start = pos ? doc.lastIndexOf("\n", pos - 1) + 1 : 0;
+  const end = doc.indexOf("\n", pos);
+  return wordRanges(doc.slice(start, end < 0 ? void 0 : end), pos, start).find(
+    (w) => w.from < pos && pos < w.to
+  );
+}
 function follow(places, before, after, changes) {
   const prev = stamp(before), next = stamp(after);
+  let deleting = after.length < before.length;
+  changes.iterChangedRanges((_a, _b, c, d) => {
+    if (c !== d) deleting = false;
+  });
   for (const p of places) {
+    if (p.title) continue;
+    let run = erasures.get(p);
+    if (run && run.id !== p.id) {
+      erasures.delete(p);
+      run = void 0;
+    }
+    if (run && run.original === next) {
+      p.from = run.from;
+      p.to = run.to;
+      capture(p, after, next);
+      erasures.delete(p);
+      continue;
+    }
     if (p.stamp === next) {
       resolve(p, after, next);
       continue;
@@ -82,10 +125,25 @@ function follow(places, before, after, changes) {
       continue;
     }
     const { from, to } = p;
+    if (deleting && run?.last !== prev) {
+      run = { id: p.id, from, to, original: prev, last: prev };
+      erasures.set(p, run);
+    }
+    if (!deleting) erasures.delete(p);
     let removed = false;
     changes.iterChangedRanges((a, b) => {
       if (from === to ? a < from && b > from : a <= from && b >= to) removed = true;
+      if (deleting && run && from === to && !run.word && a <= from && b >= from)
+        run.word = pointWord(before, from);
     });
+    if (deleting && run) {
+      run.last = next;
+      if (run.word) {
+        run.word.from = changes.mapPos(run.word.from, 1);
+        run.word.to = changes.mapPos(run.word.to, -1);
+        if (run.word.from >= run.word.to) removed = true;
+      }
+    }
     if (removed) {
       p.lost = true;
       p.removed = true;
@@ -264,7 +322,31 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "placesOpen", false);
     __publicField(this, "preview");
     __publicField(this, "frame", 0);
+    __publicField(this, "titleFocus");
+    __publicField(this, "trackFocus", (e) => {
+      const target = e.target;
+      if (target.matches(".inline-title, .view-header-title")) this.titleFocus = target;
+      else if (target.closest(".cm-content")) this.titleFocus = void 0;
+    });
     __publicField(this, "sources", /* @__PURE__ */ new Map());
+  }
+  inTitle() {
+    const container = this.view?.containerEl;
+    if (!container) return false;
+    const focused = container.ownerDocument.activeElement;
+    if (focused && container.contains(focused) && focused.matches(".inline-title, .view-header-title"))
+      this.titleFocus = focused;
+    return !!this.titleFocus && container.contains(this.titleFocus) && !this.cm?.hasFocus;
+  }
+  detachTitle() {
+    this.view?.containerEl.removeEventListener("focusin", this.trackFocus);
+    this.view?.containerEl.removeClass("mm-title-active");
+    this.titleFocus = void 0;
+  }
+  titleElement() {
+    const box = this.view?.containerEl;
+    const inline = box?.querySelector(".inline-title");
+    return inline?.getClientRects().length ? inline : box?.querySelector(".view-header-title");
   }
   file(path) {
     const f = this.app.vault.getAbstractFileByPath(path);
@@ -351,6 +433,10 @@ var Margins = class extends import_obsidian.Plugin {
           c.home = rename(c.home);
           for (const p of c.places) p.path = rename(p.path);
         }
+        if (this.view?.file?.path === rename(this.path)) {
+          this.path = this.view.file.path;
+          this.panel?.render();
+        }
         this.book.schedule();
         this.syncSources(true);
         this.switchView();
@@ -430,6 +516,10 @@ var Margins = class extends import_obsidian.Plugin {
     box.createEl("strong", { text: p.path.slice(0, -3) });
     try {
       const f = this.file(p.path);
+      if (p.title) {
+        box.createDiv({ cls: "mm-info", text: "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043C\u0435\u0442\u043A\u0438" });
+        return;
+      }
       const open = this.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view).find(
         (v) => v instanceof import_obsidian.MarkdownView && v.file === f && v.getMode() === "source"
       );
@@ -504,10 +594,12 @@ var Margins = class extends import_obsidian.Plugin {
     const path = v?.file?.path ?? "";
     if (this.view === v && this.path === path && (!this.panel || this.panel.el.isConnected)) return;
     const old = this.cm;
+    this.detachTitle();
     this.panel?.destroy();
     this.panel = void 0;
     this.book.flush();
     this.view = v;
+    v?.containerEl.addEventListener("focusin", this.trackFocus);
     this.path = path;
     this.preview = void 0;
     if (this.selected && !this.book.cards.includes(this.selected)) this.selected = void 0;
@@ -532,7 +624,7 @@ var Margins = class extends import_obsidian.Plugin {
   changed(u) {
     if (u.view !== this.cm || !this.path || this.view?.file?.path !== this.path || u.state.field(import_obsidian.editorInfoField, false)?.file?.path !== this.path)
       return;
-    const places = this.here();
+    const places = this.here().filter((p) => !p.title);
     if (!places.length) return;
     const before = u.startState.doc.toString(), after = u.state.doc.toString();
     if (before === after) return;
@@ -544,6 +636,10 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   repaint(cm = this.cm) {
+    this.view?.containerEl.toggleClass(
+      "mm-title-active",
+      !!this.panel && !!this.selected?.places.some((p) => p.title && !p.lost && p.path === this.path)
+    );
     if (cm)
       queueMicrotask(() => {
         if (cm.dom.isConnected) cm.dispatch({ effects: redraw.of(null) });
@@ -553,7 +649,7 @@ var Margins = class extends import_obsidian.Plugin {
     if (!this.panel || cm !== this.cm || !this.selected || !cm.state.field(import_obsidian.editorLivePreviewField, false))
       return import_view.Decoration.none;
     const ranges = this.selected.places.filter(
-      (p) => p.path === this.path && !p.lost && p.to <= cm.state.doc.length
+      (p) => !p.title && p.path === this.path && !p.lost && p.to <= cm.state.doc.length
     );
     const mark = import_view.Decoration.mark({ class: "mm-highlight" });
     return import_view.Decoration.set(
@@ -566,6 +662,7 @@ var Margins = class extends import_obsidian.Plugin {
     );
   }
   selection() {
+    if (this.inTitle()) return titlePlace(this.path);
     const { doc, selection } = this.cm.state;
     return place(this.path, doc.toString(), selection.main.from, selection.main.to);
   }
@@ -613,7 +710,8 @@ var Margins = class extends import_obsidian.Plugin {
     this.panel = void 0;
     this.book.flush();
     this.choose();
-    cm.focus();
+    if (this.inTitle()) this.titleFocus?.focus({ preventScroll: true });
+    else cm.focus();
     restore();
   }
   choose(c, p) {
@@ -644,10 +742,10 @@ var Margins = class extends import_obsidian.Plugin {
     this.show();
     this.panel?.reveal(c);
   }
-  move(c, p) {
-    const a = this.selection();
+  move(c, p, a = this.selection()) {
     if (p) {
       delete p.removed;
+      delete p.title;
       Object.assign(p, a);
     } else c.places.push(a);
     this.choose(c, p ?? a);
@@ -671,6 +769,13 @@ var Margins = class extends import_obsidian.Plugin {
       return;
     }
     this.choose(c, p);
+    if (p.title) {
+      this.cm.scrollDOM.scrollTop = 0;
+      const title = this.titleElement();
+      if (title?.getClientRects().length) title.focus({ preventScroll: true });
+      else new import_obsidian.Notice("\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043C\u0435\u0442\u043A\u0438 \u0441\u043A\u0440\u044B\u0442\u043E \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u041E\u0431\u0441\u0438\u0434\u0438\u0430\u043D\u0430.");
+      return;
+    }
     const cm = this.cm;
     cm.dispatch({
       selection: { anchor: p.from, head: p.to },
@@ -722,6 +827,7 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   onunload() {
+    this.detachTitle();
     for (const [view, { el }] of this.sources) {
       el.remove();
       view.contentEl.removeClass("mm-record");
@@ -832,7 +938,9 @@ var Panel = class {
     const current = this.host.origin;
     if (this.host.selected === c && current && current.path === this.host.path && !current.lost && c.places.includes(current))
       return current;
-    return c.places.filter((p) => p.path === this.host.path).sort((a, b) => Number(a.lost) - Number(b.lost) || a.from - b.from)[0];
+    return c.places.filter((p) => p.path === this.host.path).sort(
+      (a, b) => Number(a.lost) - Number(b.lost) || Number(!!b.title) - Number(!!a.title) || a.from - b.from
+    )[0];
   }
   render() {
     const h = this.host;
@@ -907,6 +1015,13 @@ var Panel = class {
       a.onclick = () => h.jump(c, p);
       void h.describe(p, a, false);
       const tools = item.createDiv("mm-tools");
+      if (!p.title && p.path === h.path)
+        action(
+          tools,
+          "\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u043A \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044E \u0437\u0430\u043C\u0435\u0442\u043A\u0438",
+          "heading",
+          () => h.move(c, p, titlePlace(h.path))
+        );
       action(tools, "\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u0441\u044E\u0434\u0430, \u043A \u043A\u0443\u0440\u0441\u043E\u0440\u0443 \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0435\u043D\u0438\u044E", "move", () => h.move(c, p));
       action(tools, "\u0423\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u0443 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443", "unlink", () => h.unlink(c, p));
       if (p === h.origin) item.addClass("mm-origin");
@@ -944,12 +1059,17 @@ var Panel = class {
         const p = this.primary(c);
         let y = Infinity;
         if (p && !p.lost && p.from <= cm.state.doc.length) {
-          const rect = cm.coordsAtPos(p.from);
-          y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top;
+          if (p.title) {
+            const inline = cm.scrollDOM.querySelector(".inline-title");
+            y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : 6 - cm.scrollDOM.scrollTop;
+          } else {
+            const rect = cm.coordsAtPos(p.from);
+            y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top;
+          }
           if (y < 6 && y + inset >= 0) y = 6;
           else if (y + inset < 0) y += inset;
         }
-        return { row, y, h: row.el.offsetHeight, at: p?.from ?? Infinity };
+        return { row, y, h: row.el.offsetHeight, at: p?.title ? -1 : p?.from ?? Infinity };
       }).sort((a, b) => a.y - b.y || a.at - b.at);
       let end = -Infinity;
       for (const { row, y, h } of items) {
@@ -1013,11 +1133,12 @@ var Row = class {
     const { c, panel } = this, h = panel.host, p = panel.primary(c);
     const local = c.places.filter((q) => q.path === h.path);
     this.title.setText(
-      c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? new Date(c.created).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : (p?.quote || p?.right || p?.left || "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435").slice(0, 40) + (c.places.length > 1 ? " \xB7 " + c.places.length : "")
+      c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? new Date(c.created).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : (p?.title ? "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043C\u0435\u0442\u043A\u0438" : (p?.quote || p?.right || p?.left || "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435").slice(0, 40)) + (c.places.length > 1 ? " \xB7 " + c.places.length : "")
     );
     this.warning.empty();
     const lost = local.find((q) => q.lost);
     if (!p || lost) {
+      if (lost?.removed) this.warning.createDiv({ text: "\u041F\u0440\u0438\u0432\u044F\u0437\u0430\u043D\u043D\u044B\u0439 \u0442\u0435\u043A\u0441\u0442 \u0443\u0434\u0430\u043B\u0451\u043D" });
       const b = this.warning.createEl("button", { text: "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C" });
       b.title = "\u041A \u043A\u0443\u0440\u0441\u043E\u0440\u0443 \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0435\u043D\u0438\u044E \u0432 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438";
       b.onclick = (e) => {

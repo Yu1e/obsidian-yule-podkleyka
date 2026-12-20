@@ -10,6 +10,7 @@ export interface Place {
   quote: string
   stamp: string
   lost: boolean
+  title?: true
   removed?: boolean
   ambiguous?: boolean
 }
@@ -34,6 +35,21 @@ export function place(
 ): Place {
   return capture({ path, id, from, to } as Place, doc, stamp(doc))
 }
+// Titles belong to the file, never to an offset or a matching word in its body.
+export function titlePlace(path: string): Place {
+  return {
+    id: crypto.randomUUID(),
+    path,
+    title: true,
+    from: 0,
+    to: 0,
+    left: '',
+    right: '',
+    quote: '',
+    stamp: '',
+    lost: false,
+  }
+}
 function capture(p: Place, doc: string, sig: string) {
   p.left = doc.slice(Math.max(0, p.from - 48), p.from)
   p.right = doc.slice(p.to, p.to + 48)
@@ -48,6 +64,10 @@ function capture(p: Place, doc: string, sig: string) {
 
 // After edits made outside this editor, accept only one complete context match.
 export function resolve(p: Place, doc: string, sig = stamp(doc)) {
+  if (p.title) {
+    p.lost = false
+    return true
+  }
   if (p.stamp === sig) {
     p.lost = false
     delete p.removed
@@ -65,10 +85,46 @@ export function resolve(p: Place, doc: string, sig = stamp(doc)) {
   return true
 }
 
+// CodeMirror can undo many Backspace transactions at once. Remember the
+// coordinates at the beginning of a deletion run, without storing chapter text.
+type Span = { from: number; to: number }
+interface Erasure extends Span {
+  id: string
+  original: string
+  last: string
+  word?: Span
+}
+const erasures = new WeakMap<Place, Erasure>()
+
+function pointWord(doc: string, pos: number) {
+  const start = pos ? doc.lastIndexOf('\n', pos - 1) + 1 : 0
+  const end = doc.indexOf('\n', pos)
+  return wordRanges(doc.slice(start, end < 0 ? undefined : end), pos, start).find(
+    (w) => w.from < pos && pos < w.to,
+  )
+}
+
 export function follow(places: Place[], before: string, after: string, changes: ChangeSet) {
   const prev = stamp(before),
     next = stamp(after)
+  let deleting = after.length < before.length
+  changes.iterChangedRanges((_a, _b, c, d) => {
+    if (c !== d) deleting = false
+  })
   for (const p of places) {
+    if (p.title) continue
+    let run = erasures.get(p)
+    if (run && run.id !== p.id) {
+      erasures.delete(p)
+      run = undefined
+    }
+    if (run && run.original === next) {
+      p.from = run.from
+      p.to = run.to
+      capture(p, after, next)
+      erasures.delete(p)
+      continue
+    }
     if (p.stamp === next) {
       resolve(p, after, next)
       continue
@@ -78,12 +134,28 @@ export function follow(places: Place[], before: string, after: string, changes: 
       continue
     }
     const { from, to } = p
+    if (deleting && run?.last !== prev) {
+      run = { id: p.id, from, to, original: prev, last: prev }
+      erasures.set(p, run)
+    }
+    if (!deleting) erasures.delete(p)
     let removed = false
     changes.iterChangedRanges((a, b) => {
       if (from === to ? a < from && b > from : a <= from && b >= to) removed = true
+      if (deleting && run && from === to && !run.word && a <= from && b >= from)
+        run.word = pointWord(before, from)
     })
+    if (deleting && run) {
+      run.last = next
+      // A sequence of single-letter deletions never crosses a zero-width
+      // anchor in one change. Track the remaining part of its original word.
+      if (run.word) {
+        run.word.from = changes.mapPos(run.word.from, 1)
+        run.word.to = changes.mapPos(run.word.to, -1)
+        if (run.word.from >= run.word.to) removed = true
+      }
+    }
     if (removed) {
-      // Keep the original fingerprint and offsets. Undo can restore even a duplicate.
       p.lost = true
       p.removed = true
       continue
