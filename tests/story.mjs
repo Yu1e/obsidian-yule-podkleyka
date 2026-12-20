@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ChangeSet } from '@codemirror/state'
-import { place, follow, resolve } from '../anchors.ts'
+import { place, follow, resolve, wordRanges } from '../anchors.ts'
 import { Notebook } from '../store.ts'
 globalThis.window = globalThis
 test('Две главы, быстрый переход, удаление второй метки T001 и Undo', async () => {
@@ -97,4 +97,25 @@ test('Пустой ввод, отложенная запись, ручная п�
   assert.ok(card.problem)
   assert.equal(content, 'вручную')
   assert.equal(writes, 1)
+})
+
+test('Точечная подсветка внутри слова, включая дефис, ё и ударение', () => {
+  const text = 'А001 чьё-то сло́во'
+  const marks = (pos) =>
+    wordRanges(text, 100 + pos, 100).map((r) => text.slice(r.from - 100, r.to - 100))
+  assert.deepEqual(marks(8), ['чьё-то'])
+  assert.deepEqual(marks(15), ['сло́во'])
+  assert.deepEqual(marks(0), ['А001'])
+  assert.deepEqual(marks(text.length), ['сло́во'])
+})
+test('На границе и между словами отмечаются оба слова без разделителей', () => {
+  const text = 'А001, —  Б002!'
+  for (const pos of [4, 5, 7, 9]) {
+    assert.deepEqual(wordRanges(text, pos), [
+      { from: 0, to: 4 },
+      { from: 9, to: 13 },
+    ])
+  }
+  assert.deepEqual(wordRanges('  —  ', 1), [])
+  assert.deepEqual(wordRanges('тест тест', 7), [{ from: 5, to: 9 }])
 })

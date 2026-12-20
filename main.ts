@@ -12,28 +12,17 @@ import {
 import {
   EditorView,
   Decoration,
-  WidgetType,
   ViewPlugin,
   type ViewUpdate,
   type DecorationSet,
 } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
-import { follow, place, resolve, stamp, type Place } from './anchors.ts'
+import { follow, place, resolve, stamp, wordRanges, type Place } from './anchors.ts'
 import { Notebook, ROOT, type Card, type Kind } from './store.ts'
 
 const redraw = StateEffect.define<null>()
 const cmOf = (v: MarkdownView) => (v.editor as unknown as { cm: EditorView }).cm
 const norm = (s: string) => s.replace(/\r\n?/g, '\n')
-class Dot extends WidgetType {
-  toDOM(view: EditorView) {
-    const dot = view.dom.ownerDocument.createElement('span')
-    dot.className = 'mm-point'
-    return dot
-  }
-  eq() {
-    return true
-  }
-}
 function action(parent: HTMLElement, label: string, icon: string, fn: () => void) {
   const b = parent.createEl('button', {
     cls: 'clickable-icon',
@@ -59,6 +48,7 @@ export default class Margins extends Plugin {
   placesOpen = false
   preview?: Place
   frame = 0
+  sources = new Map<MarkdownView, { card: Card; el: HTMLElement }>()
   file(path: string) {
     const f = this.app.vault.getAbstractFileByPath(path)
     if (!(f instanceof TFile)) throw Error('Файл недоступен')
@@ -128,7 +118,17 @@ export default class Margins extends Plugin {
       ),
     )
     this.registerEvent(ws.on('active-leaf-change', () => this.switchView()))
-    this.registerEvent(ws.on('file-open', () => this.switchView()))
+    this.registerEvent(
+      ws.on('file-open', () => {
+        this.switchView()
+        // A new leaf can announce its path before CodeMirror loads its contents.
+        if (this.view && this.cm) {
+          this.resolvePlaces()
+          this.panel?.render()
+          this.repaint()
+        }
+      }),
+    )
     this.registerEvent(ws.on('layout-change', () => this.switchView()))
     ws.onLayoutReady(() => this.switchView())
     this.registerEvent(
@@ -147,6 +147,7 @@ export default class Margins extends Plugin {
           for (const p of c.places) p.path = rename(p.path)
         }
         this.book.schedule()
+        this.syncSources(true)
         this.switchView()
       }),
     )
@@ -156,6 +157,7 @@ export default class Margins extends Plugin {
           if (c.path === f.path) c.problem = 'Файл недоступен'
           for (const p of c.places) if (p.path === f.path) p.lost = true
         }
+        this.syncSources(true)
         this.panel?.render()
       }),
     )
@@ -186,8 +188,127 @@ export default class Margins extends Plugin {
   get cm() {
     return this.view && cmOf(this.view)
   }
+  // Show backlinks in the note view itself, including notes opened via global search.
+  // Never write a generated header into the searchable Markdown.
+  syncSources(refresh = false) {
+    const open = new Set(this.app.workspace.getLeavesOfType('markdown').map((leaf) => leaf.view))
+    for (const [view, { card, el }] of this.sources) {
+      if (
+        !refresh &&
+        open.has(view) &&
+        view.file?.path === card.path &&
+        el.parentElement === view.contentEl
+      )
+        continue
+      el.remove()
+      view.contentEl.removeClass('mm-record')
+      this.sources.delete(view)
+    }
+    for (const view of open) {
+      if (!(view instanceof MarkdownView) || !view.file || this.sources.has(view)) continue
+      const card = this.book.cards.find((c) => c.path === view.file?.path)
+      if (!card) continue
+      const el = view.contentEl.createDiv('mm-sources')
+      view.contentEl.prepend(el)
+      view.contentEl.addClass('mm-record')
+      this.sources.set(view, { card, el })
+      el.createDiv({
+        cls: 'mm-info',
+        text: card.places.length ? 'Связанные места' : 'Привязок нет',
+      })
+      for (const p of card.places) {
+        const link = el.createEl('button', {
+          cls: 'mm-source',
+          attr: { title: 'Открыть место в рукописи' },
+        })
+        link.onclick = () => void this.openSource(card, p)
+        void this.describe(p, link, false)
+      }
+    }
+  }
+  async describe(p: Place, box: HTMLElement, full: boolean) {
+    box.createEl('strong', { text: p.path.slice(0, -3) })
+    try {
+      const f = this.file(p.path)
+      const open = this.app.workspace
+        .getLeavesOfType('markdown')
+        .map((leaf) => leaf.view)
+        .find(
+          (v): v is MarkdownView =>
+            v instanceof MarkdownView && v.file === f && v.getMode() === 'source',
+        )
+      const doc = open ? open.editor.getValue() : norm(await this.app.vault.cachedRead(f))
+      if (!box.parentElement) return
+      const q = { ...p }
+      if (!resolve(q, doc)) {
+        box.createDiv({ text: 'Нужна перепривязка · ' + p.quote })
+        return
+      }
+      const headings = this.app.metadataCache.getFileCache(f)?.headings
+      const line = doc.slice(0, q.from).split('\n').length - 1
+      const heading = headings?.filter((a) => a.position.start.line <= line).pop()
+      box.createDiv({
+        cls: 'mm-info',
+        text: (heading ? heading.heading + ' · ' : '') + 'Строка ' + (line + 1),
+      })
+      const n = full ? 450 : 42
+      const text = box.createDiv('mm-fragment')
+      const start = q.from === 0 ? 0 : doc.lastIndexOf('\n', q.from - 1) + 1
+      const end = doc.indexOf('\n', q.from)
+      const ranges =
+        q.from === q.to
+          ? wordRanges(doc.slice(start, end < 0 ? undefined : end), q.from, start)
+          : [q]
+      let pos = Math.max(0, Math.min(q.from, ranges[0]?.from ?? q.from) - n)
+      if (pos) text.appendText('…')
+      for (const r of ranges) {
+        text.appendText(doc.slice(pos, r.from))
+        text.createEl('mark', {
+          text:
+            doc.slice(r.from, full ? r.to : Math.min(r.to, r.from + 90)) +
+            (r.to - r.from > 90 && !full ? '…' : ''),
+        })
+        pos = r.to
+      }
+      text.appendText(doc.slice(pos, pos + n) + (doc.length > pos + n ? '…' : ''))
+    } catch {
+      box.createDiv({ text: 'Файл недоступен' })
+    }
+  }
+  async openSource(card: Card, p: Place) {
+    try {
+      const file = this.file(p.path)
+      const ws = this.app.workspace
+      const existing = ws
+        .getLeavesOfType('markdown')
+        .find(
+          (l) =>
+            l.view instanceof MarkdownView && l.view.file === file && l.view.getMode() === 'source',
+        )
+      const leaf = existing ?? ws.getLeaf('tab')
+      if (!existing) await leaf.openFile(file, { active: true, state: { mode: 'source' } })
+      if (
+        !(leaf.view instanceof MarkdownView) ||
+        leaf.view.file !== file ||
+        leaf.view.getMode() !== 'source'
+      )
+        return
+      ws.setActiveLeaf(leaf, { focus: true })
+      this.attach(leaf.view)
+      this.resolvePlaces()
+      this.kind = card.kind
+      this.choose(card, p)
+      this.show()
+      if (p.lost) new Notice('Место не найдено. Выдели фрагмент и нажми «Перепривязать».')
+      else this.jump(card, p)
+      this.panel?.reveal(card)
+    } catch {
+      new Notice('Не удалось открыть главу «' + p.path + '».')
+    }
+  }
   switchView() {
     const v = this.app.workspace.getActiveViewOfType(MarkdownView)
+    this.syncSources(!!this.view && !!v?.file && this.isRecord(v.file.path))
     if (!v) return
     if (v.getMode() !== 'source' || !v.file || this.isRecord(v.file.path)) {
       this.attach()
@@ -209,6 +330,10 @@ export default class Margins extends Plugin {
     this.origin = this.selected?.places.find((p) => p.path === path)
     if (old && old !== this.cm) this.repaint(old)
     if (!v) return
+    this.resolvePlaces()
+    if (this.shown) this.show()
+  }
+  resolvePlaces() {
     const doc = this.cm!.state.doc.toString()
     const places = this.here()
     if (places.length) {
@@ -216,7 +341,6 @@ export default class Margins extends Plugin {
       for (const p of places) resolve(p, doc, sig)
       this.book.schedule()
     }
-    if (this.shown) this.show()
   }
   here() {
     return this.book.here(this.path).flatMap((c) => c.places.filter((p) => p.path === this.path))
@@ -258,12 +382,13 @@ export default class Margins extends Plugin {
     const ranges = this.selected.places.filter(
       (p) => p.path === this.path && !p.lost && p.to <= cm.state.doc.length,
     )
+    const mark = Decoration.mark({ class: 'mm-highlight' })
     return Decoration.set(
-      ranges.map((p) =>
-        p.from === p.to
-          ? Decoration.widget({ widget: new Dot(), side: -1 }).range(p.from)
-          : Decoration.mark({ class: 'mm-highlight' }).range(p.from, p.to),
-      ),
+      ranges.flatMap((p) => {
+        if (p.from !== p.to) return [mark.range(p.from, p.to)]
+        const line = cm.state.doc.lineAt(p.from)
+        return wordRanges(line.text, p.from, line.from).map((r) => mark.range(r.from, r.to))
+      }),
       true,
     )
   }
@@ -284,12 +409,19 @@ export default class Margins extends Plugin {
       y = cm.coordsAtPos(pos)?.top
     }
     const target = y,
-      doc = cm.state.doc
+      doc = cm.state.doc,
+      selection = cm.state.selection
     return () => {
       if (target == null) return
       let passes = 3
       const adjust = () => {
-        if (this.cm !== cm || cm.state.doc !== doc || !cm.dom.isConnected) return
+        if (
+          this.cm !== cm ||
+          cm.state.doc !== doc ||
+          !cm.state.selection.eq(selection) ||
+          !cm.dom.isConnected
+        )
+          return
         const rect = cm.coordsAtPos(pos)
         if (rect && Math.abs(rect.top - target) > 1) cm.scrollDOM.scrollTop += rect.top - target
         if (--passes) requestAnimationFrame(adjust)
@@ -344,6 +476,7 @@ export default class Margins extends Plugin {
     const p = this.selection()
     c.places.push(p)
     this.book.sync()
+    this.syncSources(true)
     this.kind = c.kind
     this.choose(c, p)
     this.show()
@@ -357,6 +490,7 @@ export default class Margins extends Plugin {
     } else c.places.push(a)
     this.choose(c, p ?? a)
     this.book.sync()
+    this.syncSources(true)
     this.panel?.render()
   }
   unlink(c: Card, p: Place) {
@@ -364,6 +498,7 @@ export default class Margins extends Plugin {
     if (!c.places.length) c.home = this.path
     this.choose(c)
     this.book.sync()
+    this.syncSources(true)
     this.panel?.render()
   }
   jump(c: Card, p: Place) {
@@ -437,6 +572,11 @@ export default class Margins extends Plugin {
     }
   }
   onunload() {
+    for (const [view, { el }] of this.sources) {
+      el.remove()
+      view.contentEl.removeClass('mm-record')
+    }
+    this.sources.clear()
     this.panel?.destroy()
     this.panel = undefined
     cancelAnimationFrame(this.frame)
@@ -623,7 +763,7 @@ class Panel {
         this.related()
       }
       const box = this.upper.createDiv('mm-preview')
-      void this.describe(p, box, true)
+      void h.describe(p, box, true)
       return
     }
     const list = c.places.slice().sort((a, b) => Number(a === h.origin) - Number(b === h.origin))
@@ -632,7 +772,7 @@ class Panel {
       const a = item.createDiv('mm-place-text')
       if (p === h.origin) a.createDiv({ cls: 'mm-info', text: 'Текущее место' })
       a.onclick = () => h.jump(c, p)
-      void this.describe(p, a, false)
+      void h.describe(p, a, false)
       const tools = item.createDiv('mm-tools')
       action(tools, 'Перенести сюда, к курсору или выделению', 'move', () => h.move(c, p))
       action(tools, 'Убрать эту привязку', 'unlink', () => h.unlink(c, p))
@@ -643,44 +783,6 @@ class Panel {
         cls: 'mm-info',
         text: 'Привязок нет. Поставь курсор и вызови «Связать с активным примечанием».',
       })
-  }
-  async describe(p: Place, box: HTMLElement, full: boolean) {
-    const h = this.host
-    box.createEl('strong', { text: p.path.slice(0, -3) })
-    try {
-      const f = h.file(p.path)
-      const open = h.app.workspace
-        .getLeavesOfType('markdown')
-        .map((leaf) => leaf.view)
-        .find(
-          (v): v is MarkdownView =>
-            v instanceof MarkdownView && v.file === f && v.getMode() === 'source',
-        )
-      const doc = open ? open.editor.getValue() : norm(await h.app.vault.cachedRead(f))
-      if (!box.isConnected) return
-      const q = { ...p }
-      if (!resolve(q, doc)) {
-        box.createDiv({ text: 'Нужна перепривязка · ' + p.quote })
-        return
-      }
-      const headings = h.app.metadataCache.getFileCache(f)?.headings
-      const line = doc.slice(0, q.from).split('\n').length - 1
-      const heading = headings?.filter((a) => a.position.start.line <= line).pop()
-      if (heading) box.createDiv({ cls: 'mm-info', text: heading.heading })
-      const n = full ? 450 : 42
-      const text = box.createDiv('mm-fragment')
-      text.appendText((q.from > n ? '…' : '') + doc.slice(Math.max(0, q.from - n), q.from))
-      text.createEl('mark', {
-        text:
-          q.from === q.to
-            ? '│'
-            : doc.slice(q.from, full ? q.to : Math.min(q.to, q.from + 90)) +
-              (q.to - q.from > 90 && !full ? '…' : ''),
-      })
-      text.appendText(doc.slice(q.to, q.to + n) + (doc.length > q.to + n ? '…' : ''))
-    } catch {
-      box.createDiv({ text: 'Файл недоступен' })
-    }
   }
   edit(c: Card) {
     this.rows.get(c)?.edit()
@@ -839,6 +941,9 @@ class Row {
     const input = (this.input = this.body.createEl('textarea', {
       attr: { rows: '1', placeholder: 'Напиши примечание…' },
     }))
+    input.onfocus = () => {
+      if (h.selected !== c) h.choose(c, panel.primary(c))
+    }
     input.value = c.text
     const size = () => {
       input.style.height = 'auto'

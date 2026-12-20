@@ -96,6 +96,21 @@ function follow(places, before, after, changes) {
     capture(p, after, next);
   }
 }
+function wordRanges(line, offset, start = 0) {
+  const ranges = [];
+  const words = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[-‐‑'’][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu;
+  for (const match of line.matchAll(words)) {
+    const from = start + match.index;
+    const to = from + match[0].length;
+    if (from < offset && offset < to) return [{ from, to }];
+    if (from >= offset) {
+      ranges.push({ from, to });
+      break;
+    }
+    ranges[0] = { from, to };
+  }
+  return ranges;
+}
 
 // store.ts
 var ROOT = "\u041F\u043E\u043B\u044F \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438";
@@ -222,16 +237,6 @@ var Notebook = class {
 var redraw = import_state.StateEffect.define();
 var cmOf = (v) => v.editor.cm;
 var norm = (s) => s.replace(/\r\n?/g, "\n");
-var Dot = class extends import_view.WidgetType {
-  toDOM(view) {
-    const dot = view.dom.ownerDocument.createElement("span");
-    dot.className = "mm-point";
-    return dot;
-  }
-  eq() {
-    return true;
-  }
-};
 function action(parent, label, icon, fn) {
   const b = parent.createEl("button", {
     cls: "clickable-icon",
@@ -259,6 +264,7 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "placesOpen", false);
     __publicField(this, "preview");
     __publicField(this, "frame", 0);
+    __publicField(this, "sources", /* @__PURE__ */ new Map());
   }
   file(path) {
     const f = this.app.vault.getAbstractFileByPath(path);
@@ -319,7 +325,16 @@ var Margins = class extends import_obsidian.Plugin {
       )
     );
     this.registerEvent(ws.on("active-leaf-change", () => this.switchView()));
-    this.registerEvent(ws.on("file-open", () => this.switchView()));
+    this.registerEvent(
+      ws.on("file-open", () => {
+        this.switchView();
+        if (this.view && this.cm) {
+          this.resolvePlaces();
+          this.panel?.render();
+          this.repaint();
+        }
+      })
+    );
     this.registerEvent(ws.on("layout-change", () => this.switchView()));
     ws.onLayoutReady(() => this.switchView());
     this.registerEvent(
@@ -337,6 +352,7 @@ var Margins = class extends import_obsidian.Plugin {
           for (const p of c.places) p.path = rename(p.path);
         }
         this.book.schedule();
+        this.syncSources(true);
         this.switchView();
       })
     );
@@ -346,6 +362,7 @@ var Margins = class extends import_obsidian.Plugin {
           if (c.path === f.path) c.problem = "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D";
           for (const p of c.places) if (p.path === f.path) p.lost = true;
         }
+        this.syncSources(true);
         this.panel?.render();
       })
     );
@@ -376,8 +393,106 @@ var Margins = class extends import_obsidian.Plugin {
   get cm() {
     return this.view && cmOf(this.view);
   }
+  // Show backlinks in the note view itself, including notes opened via global search.
+  // Never write a generated header into the searchable Markdown.
+  syncSources(refresh = false) {
+    const open = new Set(this.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view));
+    for (const [view, { card, el }] of this.sources) {
+      if (!refresh && open.has(view) && view.file?.path === card.path && el.parentElement === view.contentEl)
+        continue;
+      el.remove();
+      view.contentEl.removeClass("mm-record");
+      this.sources.delete(view);
+    }
+    for (const view of open) {
+      if (!(view instanceof import_obsidian.MarkdownView) || !view.file || this.sources.has(view)) continue;
+      const card = this.book.cards.find((c) => c.path === view.file?.path);
+      if (!card) continue;
+      const el = view.contentEl.createDiv("mm-sources");
+      view.contentEl.prepend(el);
+      view.contentEl.addClass("mm-record");
+      this.sources.set(view, { card, el });
+      el.createDiv({
+        cls: "mm-info",
+        text: card.places.length ? "\u0421\u0432\u044F\u0437\u0430\u043D\u043D\u044B\u0435 \u043C\u0435\u0441\u0442\u0430" : "\u041F\u0440\u0438\u0432\u044F\u0437\u043E\u043A \u043D\u0435\u0442"
+      });
+      for (const p of card.places) {
+        const link = el.createEl("button", {
+          cls: "mm-source",
+          attr: { title: "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043C\u0435\u0441\u0442\u043E \u0432 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438" }
+        });
+        link.onclick = () => void this.openSource(card, p);
+        void this.describe(p, link, false);
+      }
+    }
+  }
+  async describe(p, box, full) {
+    box.createEl("strong", { text: p.path.slice(0, -3) });
+    try {
+      const f = this.file(p.path);
+      const open = this.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view).find(
+        (v) => v instanceof import_obsidian.MarkdownView && v.file === f && v.getMode() === "source"
+      );
+      const doc = open ? open.editor.getValue() : norm(await this.app.vault.cachedRead(f));
+      if (!box.parentElement) return;
+      const q = { ...p };
+      if (!resolve(q, doc)) {
+        box.createDiv({ text: "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430 \xB7 " + p.quote });
+        return;
+      }
+      const headings = this.app.metadataCache.getFileCache(f)?.headings;
+      const line = doc.slice(0, q.from).split("\n").length - 1;
+      const heading = headings?.filter((a) => a.position.start.line <= line).pop();
+      box.createDiv({
+        cls: "mm-info",
+        text: (heading ? heading.heading + " \xB7 " : "") + "\u0421\u0442\u0440\u043E\u043A\u0430 " + (line + 1)
+      });
+      const n = full ? 450 : 42;
+      const text = box.createDiv("mm-fragment");
+      const start = q.from === 0 ? 0 : doc.lastIndexOf("\n", q.from - 1) + 1;
+      const end = doc.indexOf("\n", q.from);
+      const ranges = q.from === q.to ? wordRanges(doc.slice(start, end < 0 ? void 0 : end), q.from, start) : [q];
+      let pos = Math.max(0, Math.min(q.from, ranges[0]?.from ?? q.from) - n);
+      if (pos) text.appendText("\u2026");
+      for (const r of ranges) {
+        text.appendText(doc.slice(pos, r.from));
+        text.createEl("mark", {
+          text: doc.slice(r.from, full ? r.to : Math.min(r.to, r.from + 90)) + (r.to - r.from > 90 && !full ? "\u2026" : "")
+        });
+        pos = r.to;
+      }
+      text.appendText(doc.slice(pos, pos + n) + (doc.length > pos + n ? "\u2026" : ""));
+    } catch {
+      box.createDiv({ text: "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" });
+    }
+  }
+  async openSource(card, p) {
+    try {
+      const file = this.file(p.path);
+      const ws = this.app.workspace;
+      const existing = ws.getLeavesOfType("markdown").find(
+        (l) => l.view instanceof import_obsidian.MarkdownView && l.view.file === file && l.view.getMode() === "source"
+      );
+      const leaf = existing ?? ws.getLeaf("tab");
+      if (!existing) await leaf.openFile(file, { active: true, state: { mode: "source" } });
+      if (!(leaf.view instanceof import_obsidian.MarkdownView) || leaf.view.file !== file || leaf.view.getMode() !== "source")
+        return;
+      ws.setActiveLeaf(leaf, { focus: true });
+      this.attach(leaf.view);
+      this.resolvePlaces();
+      this.kind = card.kind;
+      this.choose(card, p);
+      this.show();
+      if (p.lost) new import_obsidian.Notice("\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E. \u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C\xBB.");
+      else this.jump(card, p);
+      this.panel?.reveal(card);
+    } catch {
+      new import_obsidian.Notice("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u0433\u043B\u0430\u0432\u0443 \xAB" + p.path + "\xBB.");
+    }
+  }
   switchView() {
     const v = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+    this.syncSources(!!this.view && !!v?.file && this.isRecord(v.file.path));
     if (!v) return;
     if (v.getMode() !== "source" || !v.file || this.isRecord(v.file.path)) {
       this.attach();
@@ -399,6 +514,10 @@ var Margins = class extends import_obsidian.Plugin {
     this.origin = this.selected?.places.find((p) => p.path === path);
     if (old && old !== this.cm) this.repaint(old);
     if (!v) return;
+    this.resolvePlaces();
+    if (this.shown) this.show();
+  }
+  resolvePlaces() {
     const doc = this.cm.state.doc.toString();
     const places = this.here();
     if (places.length) {
@@ -406,7 +525,6 @@ var Margins = class extends import_obsidian.Plugin {
       for (const p of places) resolve(p, doc, sig);
       this.book.schedule();
     }
-    if (this.shown) this.show();
   }
   here() {
     return this.book.here(this.path).flatMap((c) => c.places.filter((p) => p.path === this.path));
@@ -437,10 +555,13 @@ var Margins = class extends import_obsidian.Plugin {
     const ranges = this.selected.places.filter(
       (p) => p.path === this.path && !p.lost && p.to <= cm.state.doc.length
     );
+    const mark = import_view.Decoration.mark({ class: "mm-highlight" });
     return import_view.Decoration.set(
-      ranges.map(
-        (p) => p.from === p.to ? import_view.Decoration.widget({ widget: new Dot(), side: -1 }).range(p.from) : import_view.Decoration.mark({ class: "mm-highlight" }).range(p.from, p.to)
-      ),
+      ranges.flatMap((p) => {
+        if (p.from !== p.to) return [mark.range(p.from, p.to)];
+        const line = cm.state.doc.lineAt(p.from);
+        return wordRanges(line.text, p.from, line.from).map((r) => mark.range(r.from, r.to));
+      }),
       true
     );
   }
@@ -457,12 +578,13 @@ var Margins = class extends import_obsidian.Plugin {
       pos = cm.posAtCoords({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) ?? cm.viewport.from;
       y = cm.coordsAtPos(pos)?.top;
     }
-    const target = y, doc = cm.state.doc;
+    const target = y, doc = cm.state.doc, selection = cm.state.selection;
     return () => {
       if (target == null) return;
       let passes = 3;
       const adjust = () => {
-        if (this.cm !== cm || cm.state.doc !== doc || !cm.dom.isConnected) return;
+        if (this.cm !== cm || cm.state.doc !== doc || !cm.state.selection.eq(selection) || !cm.dom.isConnected)
+          return;
         const rect = cm.coordsAtPos(pos);
         if (rect && Math.abs(rect.top - target) > 1) cm.scrollDOM.scrollTop += rect.top - target;
         if (--passes) requestAnimationFrame(adjust);
@@ -516,6 +638,7 @@ var Margins = class extends import_obsidian.Plugin {
     const p = this.selection();
     c.places.push(p);
     this.book.sync();
+    this.syncSources(true);
     this.kind = c.kind;
     this.choose(c, p);
     this.show();
@@ -529,6 +652,7 @@ var Margins = class extends import_obsidian.Plugin {
     } else c.places.push(a);
     this.choose(c, p ?? a);
     this.book.sync();
+    this.syncSources(true);
     this.panel?.render();
   }
   unlink(c, p) {
@@ -536,6 +660,7 @@ var Margins = class extends import_obsidian.Plugin {
     if (!c.places.length) c.home = this.path;
     this.choose(c);
     this.book.sync();
+    this.syncSources(true);
     this.panel?.render();
   }
   jump(c, p) {
@@ -597,6 +722,11 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   onunload() {
+    for (const [view, { el }] of this.sources) {
+      el.remove();
+      view.contentEl.removeClass("mm-record");
+    }
+    this.sources.clear();
     this.panel?.destroy();
     this.panel = void 0;
     cancelAnimationFrame(this.frame);
@@ -766,7 +896,7 @@ var Panel = class {
         this.related();
       };
       const box = this.upper.createDiv("mm-preview");
-      void this.describe(p, box, true);
+      void h.describe(p, box, true);
       return;
     }
     const list = c.places.slice().sort((a, b) => Number(a === h.origin) - Number(b === h.origin));
@@ -775,7 +905,7 @@ var Panel = class {
       const a = item.createDiv("mm-place-text");
       if (p === h.origin) a.createDiv({ cls: "mm-info", text: "\u0422\u0435\u043A\u0443\u0449\u0435\u0435 \u043C\u0435\u0441\u0442\u043E" });
       a.onclick = () => h.jump(c, p);
-      void this.describe(p, a, false);
+      void h.describe(p, a, false);
       const tools = item.createDiv("mm-tools");
       action(tools, "\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u0441\u044E\u0434\u0430, \u043A \u043A\u0443\u0440\u0441\u043E\u0440\u0443 \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0435\u043D\u0438\u044E", "move", () => h.move(c, p));
       action(tools, "\u0423\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u0443 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443", "unlink", () => h.unlink(c, p));
@@ -786,36 +916,6 @@ var Panel = class {
         cls: "mm-info",
         text: "\u041F\u0440\u0438\u0432\u044F\u0437\u043E\u043A \u043D\u0435\u0442. \u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \xAB\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u043C \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435\u043C\xBB."
       });
-  }
-  async describe(p, box, full) {
-    const h = this.host;
-    box.createEl("strong", { text: p.path.slice(0, -3) });
-    try {
-      const f = h.file(p.path);
-      const open = h.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view).find(
-        (v) => v instanceof import_obsidian.MarkdownView && v.file === f && v.getMode() === "source"
-      );
-      const doc = open ? open.editor.getValue() : norm(await h.app.vault.cachedRead(f));
-      if (!box.isConnected) return;
-      const q = { ...p };
-      if (!resolve(q, doc)) {
-        box.createDiv({ text: "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430 \xB7 " + p.quote });
-        return;
-      }
-      const headings = h.app.metadataCache.getFileCache(f)?.headings;
-      const line = doc.slice(0, q.from).split("\n").length - 1;
-      const heading = headings?.filter((a) => a.position.start.line <= line).pop();
-      if (heading) box.createDiv({ cls: "mm-info", text: heading.heading });
-      const n = full ? 450 : 42;
-      const text = box.createDiv("mm-fragment");
-      text.appendText((q.from > n ? "\u2026" : "") + doc.slice(Math.max(0, q.from - n), q.from));
-      text.createEl("mark", {
-        text: q.from === q.to ? "\u2502" : doc.slice(q.from, full ? q.to : Math.min(q.to, q.from + 90)) + (q.to - q.from > 90 && !full ? "\u2026" : "")
-      });
-      text.appendText(doc.slice(q.to, q.to + n) + (doc.length > q.to + n ? "\u2026" : ""));
-    } catch {
-      box.createDiv({ text: "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" });
-    }
   }
   edit(c) {
     this.rows.get(c)?.edit();
@@ -963,6 +1063,9 @@ var Row = class {
     const input = this.input = this.body.createEl("textarea", {
       attr: { rows: "1", placeholder: "\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u0435\u2026" }
     });
+    input.onfocus = () => {
+      if (h.selected !== c) h.choose(c, panel.primary(c));
+    };
     input.value = c.text;
     const size = () => {
       input.style.height = "auto";

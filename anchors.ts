@@ -93,3 +93,21 @@ export function follow(places: Place[], before: string, after: string, changes: 
     capture(p, after, next)
   }
 }
+
+// Word marks are visual only. Keep the actual anchor at the original offset for
+// navigation, edits and Undo. A boundary belongs to the gap between two words.
+export function wordRanges(line: string, offset: number, start = 0) {
+  const ranges: { from: number; to: number }[] = []
+  const words = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[-‐‑'’][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu
+  for (const match of line.matchAll(words)) {
+    const from = start + match.index!
+    const to = from + match[0].length
+    if (from < offset && offset < to) return [{ from, to }]
+    if (from >= offset) {
+      ranges.push({ from, to })
+      break
+    }
+    ranges[0] = { from, to }
+  }
+  return ranges
+}
