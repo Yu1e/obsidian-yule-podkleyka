@@ -569,6 +569,31 @@ function parse(s) {
     return null;
   }
 }
+var versions = ["state", "previous", "older"];
+function snapshot(s) {
+  return valid(s?.index) && Array.isArray(s.undo) && !!s.memory?.anchors && !!s.memory.docs;
+}
+async function ordinaryDir(path) {
+  const stat = await import_node_fs.promises.lstat(path).catch((e) => {
+    if (e.code !== "ENOENT") throw e;
+  });
+  if (stat && (!stat.isDirectory() || stat.isSymbolicLink()))
+    throw Error("\u0414\u043B\u044F \u0436\u0443\u0440\u043D\u0430\u043B\u0430 \u043D\u0443\u0436\u0435\u043D \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043A\u0430\u0442\u0430\u043B\u043E\u0433 \u0431\u0435\u0437 \u0441\u0441\u044B\u043B\u043E\u043A.");
+  return !!stat;
+}
+async function localRead(path) {
+  const stat = await import_node_fs.promises.lstat(path).catch((e) => {
+    if (e.code !== "ENOENT") throw e;
+  });
+  if (!stat) return "";
+  if (!stat.isFile() || stat.isSymbolicLink())
+    throw Error("\u0412 \u0436\u0443\u0440\u043D\u0430\u043B\u0435 \u043E\u0431\u043D\u0430\u0440\u0443\u0436\u0435\u043D\u0430 \u0441\u0441\u044B\u043B\u043A\u0430 \u0438\u043B\u0438 \u043F\u043E\u0434\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0439 \u0444\u0430\u0439\u043B.");
+  return read(path);
+}
+function within(base, child) {
+  const rel = (0, import_node_path.relative)(base, child);
+  return rel && !(0, import_node_path.isAbsolute)(rel) && rel !== ".." && !rel.startsWith(".." + import_node_path.sep);
+}
 var Journal = class {
   constructor(vault, pluginDir, profile = (0, import_node_os.homedir)()) {
     __publicField(this, "root");
@@ -576,24 +601,101 @@ var Journal = class {
     __publicField(this, "disk", "");
     __publicField(this, "saved", "");
     __publicField(this, "docs", /* @__PURE__ */ new Map());
-    this.file = (0, import_node_path.join)(vault, pluginDir, "data.json");
-    this.root = (0, import_node_path.join)(profile, ".yule-podkleyka", hash((0, import_node_path.resolve)(vault)));
+    __publicField(this, "vault");
+    __publicField(this, "legacy");
+    __publicField(this, "owner");
+    this.vault = (0, import_node_path.resolve)(vault);
+    const dir = (0, import_node_path.resolve)(vault, pluginDir);
+    if (!within(this.vault, dir)) throw Error("\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043B\u0430\u0433\u0438\u043D\u0430 \u0434\u043E\u043B\u0436\u0435\u043D \u043D\u0430\u0445\u043E\u0434\u0438\u0442\u044C\u0441\u044F \u0432 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435.");
+    this.file = (0, import_node_path.join)(dir, "data.json");
+    this.root = (0, import_node_path.join)(dir, "recovery");
+    this.legacy = (0, import_node_path.join)(profile, ".yule-podkleyka", hash(this.vault));
+  }
+  async checkRoot() {
+    const base = await import_node_fs.promises.realpath(this.vault);
+    if (!await ordinaryDir(this.root) || !within(base, await import_node_fs.promises.realpath(this.root)))
+      throw Error("\u0416\u0443\u0440\u043D\u0430\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D \u0432 \u044D\u0442\u043E\u043C \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435.");
+  }
+  async identified(index, s) {
+    if (!(0, import_node_util.isDeepStrictEqual)(index, s.index)) return false;
+    if (index.rows.some((r) => r.id || r.places.some((p) => p.id))) return true;
+    for (const entry of s.undo) {
+      for (const p of entry.row.places) {
+        const key2 = s.memory.docs[p.path];
+        if (!/^[a-f0-9]{64}$/.test(key2) || !p.path.endsWith(".md")) continue;
+        const file = (0, import_node_path.resolve)(this.vault, p.path);
+        if (!within(this.vault, file)) continue;
+        const actual = await import_node_fs.promises.realpath(file).catch(() => null);
+        if (!actual || !within(await import_node_fs.promises.realpath(this.vault), actual)) continue;
+        const text = (await localRead(file)).replace(/\r\n?/g, "\n");
+        if (text && hash(text) === key2) return true;
+      }
+    }
+    return false;
+  }
+  async importLegacy(index) {
+    if (!valid(index) || index.recoveryId || !await ordinaryDir(this.legacy)) return;
+    const entries = /* @__PURE__ */ new Map();
+    const references = /* @__PURE__ */ new Set();
+    let identified = false;
+    for (const name of versions) {
+      const raw = await localRead((0, import_node_path.join)(this.legacy, name + ".json"));
+      const s = parse(raw);
+      if (!snapshot(s)) continue;
+      if (!identified) {
+        if (!await this.identified(index, s)) return;
+        identified = true;
+      }
+      entries.set(name + ".json", raw);
+      for (const key2 of Object.values(s.memory.docs)) {
+        if (!/^[a-f0-9]{64}$/.test(key2)) throw Error("\u041D\u0435\u0432\u0435\u0440\u043D\u0430\u044F \u0441\u0441\u044B\u043B\u043A\u0430 \u0432 \u043F\u0440\u0435\u0436\u043D\u0435\u043C \u0436\u0443\u0440\u043D\u0430\u043B\u0435.");
+        references.add(key2);
+      }
+    }
+    if (!identified) return;
+    const stage = await import_node_fs.promises.mkdtemp(this.root + ".import-");
+    try {
+      for (const key2 of references) {
+        const text = await localRead((0, import_node_path.join)(this.legacy, key2 + ".txt"));
+        if (hash(text) !== key2)
+          throw Error("\u041F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D \u0441\u043D\u0438\u043C\u043E\u043A \u043F\u0440\u0435\u0436\u043D\u0435\u0433\u043E \u0436\u0443\u0440\u043D\u0430\u043B\u0430. \u0418\u0441\u0445\u043E\u0434\u043D\u044B\u0435 \u0444\u0430\u0439\u043B\u044B \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B.");
+        await atomic((0, import_node_path.join)(stage, key2 + ".txt"), text);
+      }
+      for (const [name, raw] of entries) await atomic((0, import_node_path.join)(stage, name), raw);
+      if (await localRead(this.file) !== this.disk || await ordinaryDir(this.root))
+        throw Error("\u0414\u0430\u043D\u043D\u044B\u0435 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C \u0432\u043E \u0432\u0440\u0435\u043C\u044F \u043F\u0435\u0440\u0435\u043D\u043E\u0441\u0430 \u0436\u0443\u0440\u043D\u0430\u043B\u0430.");
+      await import_node_fs.promises.rename(stage, this.root);
+    } finally {
+      await import_node_fs.promises.rm(stage, { recursive: true, force: true });
+    }
   }
   async load() {
+    const dir = (0, import_node_path.resolve)(this.root, "..");
+    if (!within(await import_node_fs.promises.realpath(this.vault), await import_node_fs.promises.realpath(dir)))
+      throw Error("\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043B\u0430\u0433\u0438\u043D\u0430 \u043D\u0430\u0445\u043E\u0434\u0438\u0442\u0441\u044F \u0432\u043D\u0435 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430.");
+    this.disk = await localRead(this.file);
+    if (!await ordinaryDir(this.root)) await this.importLegacy(parse(this.disk));
     await import_node_fs.promises.mkdir(this.root, { recursive: true, mode: 448 });
-    this.disk = await read(this.file);
+    await this.checkRoot();
     let index = parse(this.disk);
     if (index && typeof index === "object" && !Array.isArray(index) && !("rows" in index))
       index.rows = [];
     let found;
-    for (const name of ["state", "previous", "older"]) {
-      const raw = await read((0, import_node_path.join)(this.root, name + ".json"));
+    for (const name of versions) {
+      const raw = await localRead((0, import_node_path.join)(this.root, name + ".json"));
       if (!raw) continue;
       const s = parse(raw);
-      if (valid(s?.index) && Array.isArray(s.undo) && s.memory?.anchors && s.memory.docs) {
+      if (snapshot(s)) {
         found = s;
         this.saved = raw;
         break;
+      }
+    }
+    this.owner = found?.index.recoveryId ?? index?.recoveryId;
+    if (found && valid(index) && found.previous !== hash(this.disk)) {
+      const key2 = found.index.recoveryId;
+      if (key2 || index.recoveryId ? key2 !== index.recoveryId : !(0, import_node_util.isDeepStrictEqual)(found.index, index)) {
+        throw Error("\u0416\u0443\u0440\u043D\u0430\u043B \u0438 \u0438\u043D\u0434\u0435\u043A\u0441 \u043F\u0440\u0438\u043D\u0430\u0434\u043B\u0435\u0436\u0430\u0442 \u0440\u0430\u0437\u043D\u044B\u043C \u043A\u043E\u043F\u0438\u044F\u043C. \u041E\u0431\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B \u0431\u0435\u0437 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439.");
       }
     }
     if (!found) {
@@ -604,7 +706,7 @@ var Journal = class {
     for (const [path, key2] of Object.entries(found.memory.docs)) {
       delete found.memory.docs[path];
       if (!/^[a-f0-9]{64}$/.test(key2)) continue;
-      const text = await read((0, import_node_path.join)(this.root, key2 + ".txt"));
+      const text = await localRead((0, import_node_path.join)(this.root, key2 + ".txt"));
       if (hash(text) === key2) {
         this.docs.set(path, text);
         found.memory.docs[path] = text;
@@ -613,9 +715,13 @@ var Journal = class {
     return found;
   }
   async save(state) {
+    await this.checkRoot();
     const current = parse(this.disk);
+    if (!this.owner && (!valid(current) || !(0, import_node_util.isDeepStrictEqual)(current, state.index)))
+      this.owner = (0, import_node_crypto.randomUUID)();
+    if (this.owner) state = { ...state, index: { ...state.index, recoveryId: this.owner } };
     const json = valid(current) && (0, import_node_util.isDeepStrictEqual)(current, state.index) ? this.disk : JSON.stringify(state.index, null, 2);
-    if (await read(this.file) !== this.disk)
+    if (await localRead(this.file) !== this.disk)
       throw Error("\u0418\u043D\u0434\u0435\u043A\u0441 \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0438\u0437\u0432\u043D\u0435. \u041F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438 \u043F\u043B\u0430\u0433\u0438\u043D \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u043F\u0438\u0441\u044C\u044E.");
     const refs = {};
     for (const [path, text] of Object.entries(state.memory.docs)) {
@@ -633,7 +739,7 @@ var Journal = class {
       memory: { ...state.memory, docs: refs }
     });
     if (raw === this.saved && json === this.disk) return;
-    const older = await read(prev);
+    const older = await localRead(prev);
     if (this.saved) {
       if (valid(parse(older)?.index)) await atomic((0, import_node_path.join)(this.root, "older.json"), older);
       await atomic(prev, this.saved);
@@ -646,14 +752,14 @@ var Journal = class {
     await atomic(file, raw);
     this.saved = raw;
     if (json !== this.disk) {
-      if (await read(this.file) !== this.disk)
+      if (await localRead(this.file) !== this.disk)
         throw Error("\u0418\u043D\u0434\u0435\u043A\u0441 \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0438\u0437\u0432\u043D\u0435. \u0417\u0430\u043F\u0438\u0441\u044C \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0430.");
       await atomic(this.file, json);
       this.disk = json;
     }
     const keep = new Set(Object.values(refs));
     for (const name of ["previous", "older"]) {
-      const s = parse(await read((0, import_node_path.join)(this.root, name + ".json")));
+      const s = parse(await localRead((0, import_node_path.join)(this.root, name + ".json")));
       for (const k of Object.values(s?.memory?.docs ?? {})) keep.add(k);
     }
     for (const name of await import_node_fs.promises.readdir(this.root)) {
@@ -1493,9 +1599,9 @@ var Margins = class extends import_obsidian.Plugin {
       adapter.getBasePath(),
       this.manifest.dir ?? vault.configDir + "/plugins/" + this.manifest.id
     ) : void 0;
-    const snapshot = disk ? await disk.load() : void 0;
-    const data = snapshot?.index ?? await this.loadData() ?? { rows: [] };
-    if (snapshot) this.recovery = new Recovery(snapshot.memory);
+    const snapshot2 = disk ? await disk.load() : void 0;
+    const data = snapshot2?.index ?? await this.loadData() ?? { rows: [] };
+    if (snapshot2) this.recovery = new Recovery(snapshot2.memory);
     if (this.stopped) return;
     this.width = data?.width ?? 320;
     const managed = new Set(data?.managed ?? []);
@@ -1577,7 +1683,7 @@ var Margins = class extends import_obsidian.Plugin {
         this.panel?.render();
       }
     );
-    await this.book.load(data?.rows ?? [], snapshot?.undo ?? data.undo ?? []);
+    await this.book.load(data?.rows ?? [], snapshot2?.undo ?? data.undo ?? []);
     if (this.stopped) return;
     this.loaded = true;
     this.retryUnavailable();

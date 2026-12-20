@@ -2,3 +2,5 @@ node_modules/
 .obsidian/
 data.json
 *.log
+recovery/
+recovery.import-*/
