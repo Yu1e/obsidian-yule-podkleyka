@@ -4,6 +4,7 @@ import {
   Modal,
   Notice,
   TFile,
+  TFolder,
   editorInfoField,
   editorLivePreviewField,
   MarkdownRenderer,
@@ -20,7 +21,9 @@ import {
 import { StateEffect } from '@codemirror/state'
 import { follow, place, titlePlace, resolve, stamp, wordRanges, type Place } from './anchors.ts'
 import { bands } from './layout.ts'
-import { Notebook, ROOT, type Card, type Kind } from './store.ts'
+import { Notebook, type Card, type Kind } from './store.ts'
+
+import { folders, leaf, parent, renamed, ROOT, stem, SUFFIX, under } from './mirror.ts'
 
 const redraw = StateEffect.define<null>()
 const cmOf = (v: MarkdownView) => (v.editor as unknown as { cm: EditorView }).cm
@@ -91,6 +94,29 @@ export default class Margins extends Plugin {
       ws = this.app.workspace
     const data = await this.loadData()
     this.width = data?.width ?? 320
+    const managed = new Set<string>(data?.managed ?? [])
+    const ensure = async (path: string) => {
+      const dir = parent(path)
+      if (vault.getAbstractFileByPath(dir)) return
+      const missing = [...folders(dir), dir].filter((d) => !vault.getAbstractFileByPath(d))
+      await vault.createFolder(dir)
+      missing.forEach((d) => managed.add(d))
+    }
+    const prune = async (path: string) => {
+      for (let dir = parent(path); dir && managed.has(dir); dir = parent(dir)) {
+        const f = vault.getAbstractFileByPath(dir)
+        if (!(f instanceof TFolder) || f.children.length || f.isRoot()) return
+        const entries = await vault.adapter.list(dir)
+        if (entries.files.length || entries.folders.length || f.children.length || f.path !== dir)
+          return
+        await vault.trash(f, false)
+        managed.delete(dir)
+      }
+    }
+    const cleanup = (path: string) =>
+      prune(path).catch(() => {
+        new Notice('Не удалось убрать пустую папку «' + parent(path) + '».')
+      })
     const checkVersion = (file: TFile, current: string, base: string) => {
       if (current !== base)
         throw Error('Файл изменён вручную. Скопируй ввод перед загрузкой файла.')
@@ -109,9 +135,24 @@ export default class Margins extends Plugin {
       {
         read: (path) => vault.read(this.file(path)),
         create: async (path, text) => {
-          const dir = path.substring(0, path.lastIndexOf('/'))
-          if (!vault.getAbstractFileByPath(dir)) await vault.createFolder(dir)
+          await ensure(path)
           await vault.create(path, text)
+        },
+        exists: (path) => !!vault.getAbstractFileByPath(path),
+        move: async (from, to) => {
+          const file = this.file(from)
+          await ensure(to)
+          let dest = to
+          for (
+            let i = 2;
+            vault.getAbstractFileByPath(dest) && vault.getAbstractFileByPath(dest) !== file;
+            i++
+          )
+            dest = to.slice(0, -3) + ' (' + i + ').md'
+          if (file.path !== from) throw Error('Путь изменился')
+          await vault.rename(file, dest)
+          await cleanup(from)
+          return file.path
         },
         update: async (path, base, text) => {
           const file = this.file(path)
@@ -131,8 +172,9 @@ export default class Margins extends Plugin {
           )
             throw Error('Не удалось подтвердить путь к файлу подклейки.')
           await vault.trash(file, false)
+          await cleanup(path)
         },
-        index: (rows) => this.saveData({ rows, width: this.width }),
+        index: (rows) => this.saveData({ rows, width: this.width, managed: [...managed] }),
       },
       (message) => {
         new Notice(message, 8000)
@@ -188,28 +230,21 @@ export default class Margins extends Plugin {
     )
     this.registerEvent(
       vault.on('rename', (f, old) => {
-        const rename = (s: string) =>
-          s === old || s.startsWith(old + '/') ? f.path + s.slice(old.length) : s
-        for (const c of this.book.cards) {
-          c.path = rename(c.path)
-          c.home = rename(c.home)
-          for (const p of c.places) p.path = rename(p.path)
-        }
-        if (this.view?.file?.path === rename(this.path)) {
+        this.book.rename(old, f.path)
+        if (this.view?.file?.path === renamed(this.path, old, f.path))
           this.path = this.view.file.path
-          this.panel?.render()
-        }
-        this.book.schedule()
+        this.panel?.rename(old, f.path)
         this.syncSources(true)
         this.switchView()
       }),
     )
     this.registerEvent(
       vault.on('delete', (f) => {
-        for (const c of this.book.cards) {
-          if (c.path === f.path) c.problem = 'Файл недоступен'
-          for (const p of c.places) if (p.path === f.path) p.lost = true
-        }
+        this.book.deleted(f.path)
+        managed.delete(f.path)
+        if (this.panel && (under(this.panel.chapter, f.path) || under(this.panel.folder, f.path)))
+          this.panel.browse(this.path)
+        if (this.selected?.archived) this.choose()
         this.syncSources(true)
         this.panel?.render()
       }),
@@ -236,7 +271,11 @@ export default class Margins extends Plugin {
     command('copy', 'Сохранить в запчасти перед правкой', () => this.spare(false))
   }
   isRecord(path: string) {
-    return path.startsWith(ROOT + '/') || this.book.cards.some((c) => c.path === path)
+    return (
+      path.split('/')[0].endsWith(SUFFIX) ||
+      path.startsWith(ROOT + '/') ||
+      this.book.cards.some((c) => c.path === path)
+    )
   }
   get cm() {
     return this.view && cmOf(this.view)
@@ -267,8 +306,15 @@ export default class Margins extends Plugin {
       this.sources.set(view, { card, el })
       el.createDiv({
         cls: 'mm-info',
-        text: card.places.length ? 'Связанные места' : 'Привязок нет',
+        text: card.archived
+          ? 'Из удалённого каталога или главы · ' + card.home
+          : card.folder
+            ? 'К папке «' + card.home + '»'
+            : card.places.length
+              ? 'Связанные места'
+              : 'Привязок нет',
       })
+      if (card.archived) continue
       for (const p of card.places) {
         const link = el.createEl('button', {
           cls: 'mm-source',
@@ -364,6 +410,7 @@ export default class Margins extends Plugin {
       ws.setActiveLeaf(leaf, { focus: true })
       this.attach(leaf.view)
       this.resolvePlaces()
+      this.panel?.reset()
       this.kind = card.kind
       this.choose(card, p)
       this.show()
@@ -543,6 +590,7 @@ export default class Margins extends Plugin {
     this.book.flush()
     const c = this.book.add(p)
     this.kind = c.kind
+    this.panel?.reset()
     this.choose(c, p)
     this.show()
     this.panel!.edit(c)
@@ -550,11 +598,13 @@ export default class Margins extends Plugin {
   link() {
     const c = this.selected
     if (!c || !this.book.cards.includes(c)) return new Notice('Сначала выбери карточку.')
+    if (c.folder || c.archived) return new Notice('Выбери подклейку к главе.')
     const p = this.selection()
     c.places.push(p)
     this.book.sync()
     this.syncSources(true)
     this.kind = c.kind
+    this.panel?.reset()
     this.choose(c, p)
     this.show()
     this.panel?.reveal(c)
@@ -565,6 +615,7 @@ export default class Margins extends Plugin {
       delete p.title
       Object.assign(p, a)
     } else c.places.push(a)
+    this.updateHome(c)
     this.choose(c, p ?? a)
     this.book.sync()
     this.syncSources(true)
@@ -603,9 +654,14 @@ export default class Margins extends Plugin {
     dialog.open()
     cancel.focus()
   }
+  updateHome(c: Card) {
+    if (c.places.some((p) => p.path === c.home)) return
+    c.home = c.places[0]?.path ?? this.path
+    this.book.relocate([c])
+  }
   unlink(c: Card, p: Place) {
     c.places = c.places.filter((q) => q !== p)
-    if (!c.places.length) c.home = this.path
+    this.updateHome(c)
     this.choose(c)
     this.book.sync()
     this.syncSources(true)
@@ -683,6 +739,7 @@ export default class Margins extends Plugin {
     }
     if (this.path === path) {
       this.kind = c.kind
+      this.panel?.reset()
       this.choose(c, c.places[0])
       this.show()
       this.panel?.reveal(c)
@@ -710,6 +767,14 @@ class Panel {
   upper: HTMLElement
   list: HTMLElement
   stage: HTMLElement
+  nav: HTMLElement
+  picker: HTMLElement
+  plus: HTMLButtonElement
+  chapter: string
+  folder = ''
+  get independent() {
+    return !!this.folder || this.chapter !== this.host.path
+  }
   tabs = new Map<Kind, HTMLElement>()
   rows = new Map<Card, Row>()
   topButton: HTMLElement
@@ -718,6 +783,7 @@ class Panel {
   observer: ResizeObserver
   constructor(host: Margins, v: MarkdownView, cm: EditorView) {
     this.host = host
+    this.chapter = host.path
     this.cm = cm
     this.parent = v.contentEl
     this.parent.addClass('mm-split')
@@ -748,7 +814,9 @@ class Panel {
       this.related()
     })
     this.clear = action(bar, 'Снять выбор', 'circle-slash', () => host.choose())
-    action(bar, 'Добавить подклейку', 'plus', () => host.add())
+    this.plus = action(bar, 'Добавить подклейку', 'plus', () =>
+      this.folder ? this.addFolder() : host.add(),
+    )
     action(bar, 'Свернуть панель', 'panel-right-close', () => host.toggle())
     this.upper = this.el.createDiv('mm-upper')
     const tabs = this.el.createDiv('mm-tabs')
@@ -756,6 +824,7 @@ class Panel {
       const b = tabs.createEl('button', { text: k })
       b.onclick = () => {
         if (host.kind !== k) {
+          this.reset()
           host.kind = k
           host.choose()
           host.book.flush()
@@ -764,12 +833,15 @@ class Panel {
       }
       this.tabs.set(k, b)
     }
+    this.nav = this.el.createDiv('mm-nav')
+    this.picker = this.el.createDiv('mm-picker')
+    this.picker.hidden = true
     this.list = this.el.createDiv('mm-list')
     this.stage = this.list.createDiv('mm-stage')
     this.list.addEventListener(
       'wheel',
       (e) => {
-        if (e.target instanceof HTMLTextAreaElement) return
+        if (this.independent || e.target instanceof HTMLTextAreaElement) return
         if (
           (e.deltaY < 0 && this.list.scrollTop <= 0) ||
           (e.deltaY > 0 &&
@@ -790,6 +862,7 @@ class Panel {
     cm.scrollDOM.addEventListener('scroll', this.scroll, { passive: true })
   }
   scroll = () => {
+    if (this.independent) return
     this.list.scrollTop = 0
     this.layout()
   }
@@ -801,18 +874,187 @@ class Panel {
     this.el.remove()
     this.parent.removeClass('mm-split')
   }
+  rename(old: string, next: string) {
+    if (!this.picker.hidden && !this.host.isRecord(next)) this.picker.hidden = true
+    this.chapter = renamed(this.chapter, old, next)
+    this.folder = renamed(this.folder, old, next)
+    this.render()
+  }
+  reset() {
+    this.folder = ''
+    this.chapter = this.host.path
+    this.picker.hidden = true
+    this.list.scrollTop = 0
+  }
+  browse(chapter: string, folder = '', select?: Card) {
+    const h = this.host
+    h.book.flush()
+    this.reset()
+    this.chapter = chapter
+    this.folder = folder
+    h.kind = 'Подклейки'
+    h.placesOpen = false
+    h.choose(
+      select,
+      select?.places.find((p) => p.path === chapter),
+    )
+    this.render()
+    if (select) this.reveal(select)
+  }
+  addFolder() {
+    const h = this.host,
+      dir = this.folder
+    const dialog = new Modal(h.app)
+    dialog.titleEl.setText('Подклейка к папке «' + leaf(dir) + '»')
+    const form = dialog.contentEl.createEl('form')
+    const input = form.createEl('input', {
+      cls: 'mm-name',
+      attr: { placeholder: 'Название (необязательно)', maxlength: '60' },
+    })
+    const buttons = form.createDiv('modal-button-container')
+    buttons.createEl('button', { text: 'Отмена', attr: { type: 'button' } }).onclick = () =>
+      dialog.close()
+    buttons.createEl('button', { text: 'Добавить', cls: 'mod-cta', attr: { type: 'submit' } })
+    form.onsubmit = (e) => {
+      e.preventDefault()
+      dialog.close()
+      if (
+        h.panel !== this ||
+        this.folder !== dir ||
+        !(h.app.vault.getAbstractFileByPath(dir) instanceof TFolder)
+      )
+        return
+      const c = h.book.addFolder(dir, input.value)
+      h.choose(c)
+      this.render()
+      this.edit(c)
+    }
+    dialog.open()
+    input.focus()
+  }
+  async openChapter() {
+    const h = this.host,
+      card = h.selected
+    const p = card && this.primary(card)
+    const chapter = this.chapter
+    try {
+      await h.view!.leaf.openFile(h.file(chapter), { active: true, state: { mode: 'source' } })
+      if (p && card && h.path === chapter && h.panel) {
+        h.resolvePlaces()
+        h.choose(card, p)
+        if (!p.lost) h.jump(card, p)
+        h.panel.reveal(card)
+      }
+    } catch {
+      new Notice('Не удалось открыть главу.')
+    }
+  }
+  navigation() {
+    const h = this.host,
+      nav = this.nav
+    nav.hidden = h.kind !== 'Подклейки'
+    this.list.toggleClass('mm-independent', this.independent)
+    this.plus.hidden = this.independent && !this.folder
+    const label = this.folder
+      ? 'Добавить подклейку к папке «' + leaf(this.folder) + '»'
+      : 'Добавить подклейку'
+    this.plus.title = label
+    this.plus.setAttribute('aria-label', label)
+    if (nav.hidden) return
+    const dirs = folders(this.chapter)
+    const scopes =
+      this.folder && !dirs.includes(this.folder) ? [...folders(this.folder), this.folder] : dirs
+    const counts = new Map<string, number>()
+    for (const c of h.book.cards) {
+      if (c.kind !== 'Подклейки' || c.archived) continue
+      const paths = c.places.length ? new Set(c.places.map((p) => p.path)) : [c.home]
+      for (const path of paths) counts.set(path, (counts.get(path) ?? 0) + 1)
+    }
+    const key = JSON.stringify([
+      this.chapter,
+      this.folder,
+      h.path,
+      scopes.map((d) => counts.get(d)),
+      counts.get(this.chapter),
+      this.picker.hidden,
+    ])
+    if (nav.dataset.key === key) return
+    nav.dataset.key = key
+    nav.empty()
+    const row = nav.createDiv('mm-levels')
+    const choice = (box: HTMLElement, path: string, folder: boolean, active: boolean) => {
+      const button = box.createEl('button', {
+        attr: { title: path, 'aria-pressed': String(active) },
+      })
+      button.toggleClass('is-active', active)
+      button.createSpan({ text: folder ? leaf(path) : stem(path) })
+      button.createEl('small', { text: String(counts.get(path) ?? 0) })
+      button.onclick = () => {
+        const f = h.app.vault.getAbstractFileByPath(path)
+        if (folder ? f instanceof TFolder : f instanceof TFile)
+          this.browse(folder ? this.chapter : path, folder ? path : '')
+        else {
+          this.picker.hidden = true
+          this.navigation()
+        }
+      }
+    }
+    for (const dir of scopes) choice(row, dir, true, dir === this.folder)
+    if (!this.folder || dirs.includes(this.folder)) choice(row, this.chapter, false, !this.folder)
+    const tools = nav.createDiv('mm-navtools')
+    const pick = tools.createEl('button', {
+      text: this.picker.hidden ? 'Выбрать главу' : 'Закрыть список',
+    })
+    pick.onclick = () => {
+      this.picker.hidden = !this.picker.hidden
+      if (!this.picker.hidden) {
+        this.picker.empty()
+        const root = dirs.length
+          ? h.app.vault.getAbstractFileByPath(dirs[0])
+          : h.app.vault.getRoot()
+        const walk = (dir: TFolder, depth = 0) => {
+          const children = [...dir.children].sort((a, b) =>
+            a.name.localeCompare(b.name, 'ru', { numeric: true }),
+          )
+          for (const item of children) {
+            if (item instanceof TFolder && dirs.length) {
+              const header = this.picker.createDiv('mm-folder')
+              choice(header, item.path, true, item.path === this.folder)
+              header.style.paddingLeft = Math.min(depth, 4) * 10 + 'px'
+              walk(item, depth + 1)
+            } else if (item instanceof TFile && item.extension === 'md' && !h.isRecord(item.path)) {
+              choice(this.picker, item.path, false, item.path === this.chapter && !this.folder)
+              ;(this.picker.lastElementChild as HTMLElement).style.paddingLeft =
+                10 + Math.min(depth, 5) * 10 + 'px'
+            }
+          }
+        }
+        if (root instanceof TFolder) walk(root)
+        this.picker.scrollTop = 0
+      }
+      this.navigation()
+    }
+    if (this.independent) {
+      tools.createEl('button', { text: 'К открытой главе' }).onclick = () => this.browse(h.path)
+      if (!this.folder)
+        nav.createEl('button', {
+          cls: 'mm-open',
+          text: 'Открыть главу «' + stem(this.chapter) + '»',
+        }).onclick = () => void this.openChapter()
+    }
+  }
   primary(c: Card) {
     const current = this.host.origin
     if (
       this.host.selected === c &&
       current &&
-      current.path === this.host.path &&
+      current.path === this.chapter &&
       !current.lost &&
       c.places.includes(current)
     )
       return current
     return c.places
-      .filter((p) => p.path === this.host.path)
+      .filter((p) => p.path === this.chapter)
       .sort(
         (a, b) =>
           Number(a.lost) - Number(b.lost) ||
@@ -822,10 +1064,20 @@ class Panel {
   }
   render() {
     const h = this.host
-    const here = h.book.here(h.path)
-    const cards = here.filter((c) => c.kind === h.kind)
+    const here = h.book.here(this.chapter)
+    const cards = this.folder ? h.book.inFolder(this.folder) : here.filter((c) => c.kind === h.kind)
+    if (this.independent && !this.folder) {
+      const offset = (c: Card) => {
+        const p = this.primary(c)
+        return p?.title ? -1 : (p?.from ?? Infinity)
+      }
+      cards.sort((a, b) => offset(a) - offset(b))
+    }
+    this.navigation()
     for (const [k, b] of this.tabs) {
-      b.setText(k + ' · ' + here.filter((c) => c.kind === k).length)
+      b.setText(
+        k === 'Подклейки' ? k : k + ' · ' + h.book.here(h.path).filter((c) => c.kind === k).length,
+      )
       b.toggleClass('is-active', h.kind === k)
     }
     for (const [c, row] of this.rows)
@@ -837,11 +1089,15 @@ class Panel {
     if (!cards.length)
       this.stage.createDiv({
         cls: 'mm-empty',
-        text:
-          h.kind === 'Подклейки'
-            ? 'Поставь курсор в тексте и нажми «+».'
-            : 'Выдели текст и вызови команду для запчастей.',
+        text: this.folder
+          ? 'Нажми «+», чтобы добавить подклейку к этой папке.'
+          : this.independent
+            ? 'У этой главы пока нет подклеек.'
+            : h.kind === 'Подклейки'
+              ? 'Поставь курсор в тексте и нажми «+».'
+              : 'Выдели текст и вызови команду для запчастей.',
       })
+    let index = 0
     for (const c of cards) {
       let row = this.rows.get(c)
       if (!row) {
@@ -849,6 +1105,9 @@ class Panel {
         this.rows.set(c, row)
         this.observer.observe(row.el)
       }
+      if (this.independent && this.stage.children[index] !== row.el)
+        this.stage.insertBefore(row.el, this.stage.children[index] ?? null)
+      index++
       row.render()
     }
     this.active()
@@ -856,7 +1115,10 @@ class Panel {
   }
   active() {
     const h = this.host
-    for (const [c, r] of this.rows) r.el.toggleClass('is-active', c === h.selected)
+    for (const [c, r] of this.rows) {
+      r.el.toggleClass('is-active', c === h.selected)
+      r.details()
+    }
     this.clear.hidden = !h.selected
     this.related()
     this.layout()
@@ -878,6 +1140,10 @@ class Panel {
       this.upper.createDiv({ cls: 'mm-info', text: 'Выбери карточку.' })
       return
     }
+    if (c.folder) {
+      this.upper.createDiv({ cls: 'mm-info', text: 'К папке «' + c.home + '»' })
+      return
+    }
     if (h.preview) {
       const p = h.preview
       const back = this.upper.createEl('button', { text: '← К списку' })
@@ -896,6 +1162,9 @@ class Panel {
       if (p === h.origin) a.createDiv({ cls: 'mm-info', text: 'Текущее место' })
       a.onclick = () => h.jump(c, p)
       void h.describe(p, a, 'short')
+      if (p.path !== h.path)
+        action(item, 'Открыть место в главе', 'arrow-up-right', () => void h.openSource(c, p))
+      if (this.independent) continue
       const tools = item.createDiv('mm-tools')
       if (!p.title && p.path === h.path)
         action(tools, 'Перенести к названию заметки', 'heading', () =>
@@ -933,6 +1202,11 @@ class Panel {
     this.raf = requestAnimationFrame(() => {
       this.raf = 0
       if (!this.el.isConnected) return
+      if (this.independent) {
+        this.stage.style.height = ''
+        for (const row of this.rows.values()) row.el.removeAttribute('style')
+        return
+      }
       const cm = this.cm,
         top = this.list.getBoundingClientRect().top
       const base = cm.documentTop - top
@@ -1002,6 +1276,10 @@ class Row {
   title: HTMLElement
   body: HTMLElement
   warning: HTMLElement
+  extra: HTMLElement
+  expand?: HTMLButtonElement
+  locate?: HTMLButtonElement
+  context?: HTMLElement
   input?: HTMLTextAreaElement
   component?: Component
   last?: string
@@ -1012,19 +1290,37 @@ class Row {
     this.el = panel.stage.createDiv('mm-card')
     const head = this.el.createDiv('mm-heading')
     this.title = head.createDiv('mm-title')
-    action(head, 'К месту в тексте', 'locate-fixed', () => {
-      const p = panel.primary(c)
-      if (p && !p.lost) h.jump(c, p)
-      else new Notice('Укажи новое место в тексте и нажми «Перепривязать».')
-    })
-    action(head, 'Все привязки', 'list-tree', () => {
-      h.placesOpen = true
-      h.choose(c, panel.primary(c))
-    })
+    if (c.folder) {
+      this.el.addClass('mm-folder-card', 'mm-collapsed')
+      this.expand = action(head, 'Развернуть или свернуть', 'chevron-right', () =>
+        this.collapse(!this.el.hasClass('mm-collapsed')),
+      )
+      this.expand.setAttribute('aria-expanded', 'false')
+      this.title.onclick = () => this.expand?.click()
+      action(head, 'Открыть отдельной заметкой', 'external-link', async () => {
+        try {
+          await h.book.save(c)
+          if (c.base !== null) await h.app.workspace.getLeaf('tab').openFile(h.file(c.path))
+        } catch {
+          new Notice('Не удалось открыть подклейку.')
+        }
+      })
+    } else {
+      this.locate = action(head, 'К месту в тексте', 'locate-fixed', () => {
+        const p = panel.primary(c)
+        if (p && !p.lost) h.jump(c, p)
+        else new Notice('Укажи новое место в тексте и нажми «Перепривязать».')
+      })
+      action(head, 'Все привязки', 'list-tree', () => {
+        h.placesOpen = true
+        h.choose(c, panel.primary(c))
+      })
+    }
     if (c.kind === 'Подклейки')
       action(head, 'Удалить подклейку', 'trash-2', () => h.confirmRemoval(c))
     this.warning = this.el.createDiv('mm-warning')
     this.body = this.el.createDiv('mm-body')
+    this.extra = this.el.createDiv('mm-extra')
     this.body.addEventListener(
       'click',
       (e) => {
@@ -1058,11 +1354,46 @@ class Row {
       }
     }
   }
+  collapse(value: boolean) {
+    this.el.toggleClass('mm-collapsed', value)
+    if (this.expand) {
+      setIcon(this.expand, value ? 'chevron-right' : 'chevron-down')
+      this.expand.setAttribute('aria-expanded', String(!value))
+    }
+    this.panel.layout()
+  }
+  details() {
+    const { panel, c } = this,
+      h = panel.host
+    if (c.folder || c !== h.selected) {
+      this.extra.empty()
+      this.context = undefined
+      return
+    }
+    if (this.context) return
+    const p = panel.primary(c)
+    this.context = this.extra.createDiv()
+    if (panel.independent && p) void h.describe(p, this.context, 'short')
+    const others = new Set(c.places.map((q) => q.path))
+    others.delete(panel.chapter)
+    for (const path of others)
+      this.extra.createEl('button', {
+        text: 'Ещё в главе «' + stem(path) + '»',
+        attr: { title: path },
+      }).onclick = () => panel.browse(path, '', c)
+  }
   render() {
     const { c, panel } = this,
       h = panel.host,
       p = panel.primary(c)
-    const local = c.places.filter((q) => q.path === h.path)
+    if (this.locate) this.locate.hidden = panel.independent
+    const local = c.places.filter((q) => q.path === panel.chapter)
+    const key = JSON.stringify([panel.chapter, c.places.map((q) => [q.path, q.from, q.to, q.lost])])
+    if (key !== this.extra.dataset.key) {
+      this.extra.dataset.key = key
+      this.extra.empty()
+      this.context = undefined
+    }
     let label = p?.quote
     if (p && !p.title && p.from === p.to) {
       const context = p.left + p.right
@@ -1071,16 +1402,19 @@ class Row {
         .join(' ')
     }
     this.title.setText(
-      c.kind === 'Запчасти'
-        ? new Date(c.created).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
-        : (p?.title
-            ? 'Название заметки'
-            : (label || p?.right || p?.left || 'Подклейка').slice(0, 40)) +
+      c.folder
+        ? stem(c.path)
+        : c.kind === 'Запчасти'
+          ? new Date(c.created).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
+          : (p?.title
+              ? 'Название заметки'
+              : (label || p?.right || p?.left || 'Подклейка').slice(0, 40)) +
             (c.places.length > 1 ? ' · ' + c.places.length : ''),
     )
     this.warning.empty()
     const lost = local.find((q) => q.lost)
-    if (!p || lost) {
+    this.title.title = this.title.getText()
+    if (!panel.independent && (!p || lost)) {
       if (lost?.removed) this.warning.createDiv({ text: 'Привязанный текст удалён' })
       const b = this.warning.createEl('button', { text: 'Перепривязать' })
       b.title = 'К курсору или выделению в рукописи'
@@ -1121,6 +1455,7 @@ class Row {
       h = panel.host
     if (h.selected !== c) h.choose(c, panel.primary(c))
     if (this.input) return
+    if (c.folder) this.collapse(false)
     this.component?.unload()
     this.body.empty()
     this.last = undefined

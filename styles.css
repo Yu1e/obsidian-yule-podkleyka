@@ -183,8 +183,8 @@
 .mm-sources mark,
 .mm-title-active .markdown-source-view .inline-title,
 .mm-title-active .view-header-title {
-  background-color: #d3f2d5 !important;
-  color: #183821 !important;
+  background-color: #d2f3f2 !important;
+  color: #153838 !important;
   box-shadow: none;
   text-decoration: none;
   border-radius: 4px;
@@ -197,7 +197,7 @@
     .mm-title-active .markdown-source-view .inline-title,
     .mm-title-active .view-header-title
   ) {
-  background-color: #b5dcb9 !important;
+  background-color: #b3dedd !important;
 }
 .view-content.mm-record {
   display: flex;
@@ -235,4 +235,122 @@
   white-space: pre-line;
   font-size: var(--font-text-size);
   line-height: 1.5;
+}
+.mm-nav,
+.mm-picker {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--mm-edge);
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.mm-nav {
+  flex: 0 1 auto;
+  max-height: 34%;
+}
+.mm-picker {
+  flex: 0 1 auto;
+  max-height: 47%;
+  background: var(--background-primary);
+}
+.mm-navtools,
+.mm-levels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mm-levels {
+  margin-bottom: 4px;
+}
+.mm-panel :is(.mm-nav, .mm-picker, .mm-extra) button {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  padding: 5px 7px;
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+  box-shadow: none;
+  background: transparent;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+.mm-levels button,
+.mm-picker button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mm-levels span,
+.mm-picker span {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mm-levels small,
+.mm-picker small {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  font-variant-numeric: tabular-nums;
+}
+.mm-panel :is(.mm-nav, .mm-picker, .mm-extra) button:is(.is-active, :hover) {
+  background: var(--background-modifier-hover);
+  color: var(--text-accent);
+}
+.mm-panel .mm-picker button {
+  width: 100%;
+  justify-content: space-between;
+}
+.mm-panel .mm-picker > button {
+  padding-left: 20px;
+}
+.mm-folder button span {
+  font-weight: 600;
+}
+.mm-panel .mm-nav button.mm-open {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+  margin-top: 4px;
+  width: 100%;
+}
+.mm-independent .mm-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  height: auto !important;
+}
+.mm-independent .mm-card {
+  position: static;
+  width: 100% !important;
+}
+.mm-extra {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+.mm-extra > div:not(:empty) {
+  border-top: 1px solid var(--mm-edge);
+  padding: 6px 0;
+}
+.mm-panel .mm-extra button {
+  color: var(--text-accent);
+  text-align: left;
+}
+.mm-folder-card .mm-title {
+  color: var(--text-normal);
+  font-weight: 600;
+}
+.mm-folder-card.mm-collapsed .mm-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-height: 3.4em;
+  overflow: hidden;
+}
+input.mm-name {
+  width: 100%;
 }
