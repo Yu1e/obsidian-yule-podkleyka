@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   create-fixture:
-    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'ddf800525fdf7182f45982ced713289d1ad0d293'
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '7083dbaa91dbcdd24a40f8ec86d1aad9a5f57954'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --experimental-strip-types scripts/transfer-test.mjs create transfer-fixture
       - uses: actions/upload-artifact@v4
         with:
@@ -42,12 +43,13 @@ jobs:
         with:
           name: synthetic-vault
           path: second-machine/renamed
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --experimental-strip-types scripts/transfer-test.mjs restore second-machine/renamed
   publish:
     needs: restore-on-windows
     permissions:
       contents: write
-    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'ddf800525fdf7182f45982ced713289d1ad0d293'
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '7083dbaa91dbcdd24a40f8ec86d1aad9a5f57954'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
