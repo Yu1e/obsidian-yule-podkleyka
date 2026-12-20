@@ -1,0 +1,9 @@
+{
+  "id": "manuscript-margins",
+  "name": "Поля рукописи",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.0",
+  "description": "Примечания к главам, связанные места и запчасти в правой колонке редактора.",
+  "author": "Yule",
+  "isDesktopOnly": true
+}

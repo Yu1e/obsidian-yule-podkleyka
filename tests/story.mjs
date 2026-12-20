@@ -1,0 +1,100 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { ChangeSet } from '@codemirror/state'
+import { place, follow, resolve } from '../anchors.ts'
+import { Notebook } from '../store.ts'
+globalThis.window = globalThis
+test('Две главы, быстрый переход, удаление второй метки T001 и Undo', async () => {
+  const files = new Map()
+  let rows = []
+  const io = {
+    read: (k) => files.get(k),
+    create: (k, v) => files.set(k, v),
+    index: (v) => (rows = v),
+    update: (k, old, v) => {
+      assert.equal(files.get(k), old)
+      files.set(k, v)
+    },
+  }
+  const book = new Notebook(io, assert.fail)
+  const a = 'Код TEST01, блок 002.',
+    b = 'T001, затем T001.'
+  const card = book.add(place('CaseA', a, 4))
+  book.edit(card, 'проверить A001')
+  await book.flush()
+  const at = b.lastIndexOf('T001')
+  const p = place('CaseB', b, at, at + 4)
+  card.places.push(p)
+  book.edit(card, 'проверить A001 и **B002**')
+  const saving = book.flush()
+  assert.equal(book.here('CaseA')[0], book.here('CaseB')[0])
+  await saving
+  assert.equal(files.size, 1)
+  assert.equal(files.get(card.path), 'проверить A001 и **B002**')
+  const cut = b.slice(0, at) + '.'
+  follow([p], b, cut, ChangeSet.of({ from: at, to: at + 4 }, b.length))
+  assert.equal(p.lost, true)
+  await book.sync()
+  await book.load(rows)
+  const restored = book.here('CaseB')[0].places[1]
+  follow([restored], cut, b, ChangeSet.of({ from: at, insert: 'T001' }, cut.length))
+  assert.equal(restored.lost, false)
+  assert.equal(restored.from, at)
+  assert.equal(book.here('CaseA')[0].text, 'проверить A001 и **B002**')
+})
+
+test('Не переходить на дубль после внешней правки', () => {
+  const para = 'а'.repeat(60) + 'Z001' + 'б'.repeat(60)
+  const p = place('A', para + para, para.length + 60, para.length + 64)
+  assert.equal(resolve(p, para), false)
+  assert.equal(resolve(p, para + para), true)
+  assert.equal(p.from, para.length + 60)
+})
+test('Актуальные координаты после вставки и частичной правки', () => {
+  const x = '...Z002...Z002'
+  const a = place('A', x, 3, 7),
+    b = place('A', x, 10, 14),
+    point = place('A', x, 9)
+  const next = 'Test1. ' + x
+  follow([a, b, point], x, next, ChangeSet.of({ from: 0, insert: 'Test1. ' }, x.length))
+  assert.deepEqual([a.from, b.from, point.from], [10, 17, 16])
+  follow(
+    [a, b, point],
+    next,
+    next.slice(0, 18) + 'a' + next.slice(19),
+    ChangeSet.of({ from: 18, to: 19, insert: 'a' }, next.length),
+  )
+  assert.deepEqual([a.quote, b.quote], ['Z002', 'Za02'])
+})
+test('Пустой ввод, отложенная запись, ручная правка при открытой карточке', async () => {
+  let content,
+    writes = 0
+  const io = {
+    read: () => content,
+    create: (_, text) => {
+      content = text
+      writes++
+    },
+    update: () => {
+      writes++
+    },
+    index: () => {},
+  }
+  const book = new Notebook(io, assert.fail)
+  book.add(place('A', 'тест', 1))
+  await book.flush()
+  assert.equal(book.cards.length, 0)
+  assert.equal(writes, 0)
+  const card = book.add(place('A', 'тест', 1))
+  book.edit(card, 'начало')
+  await new Promise((r) => setTimeout(r, 370))
+  assert.equal(content, 'начало')
+  card.editing = true
+  content = 'вручную'
+  await book.refresh(card)
+  book.edit(card, 'хвост')
+  await book.flush()
+  assert.ok(card.problem)
+  assert.equal(content, 'вручную')
+  assert.equal(writes, 1)
+})
