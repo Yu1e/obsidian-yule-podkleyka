@@ -1,0 +1,50 @@
+name: Publish yule-podkleyka 0.4.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '6b774fa87a920186fa365fbc5b79941bd10a5bdf'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6b774fa87a920186fa365fbc5b79941bd10a5bdf
+          persist-credentials: false
+      - name: Verify the tested files and package the plugin
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          08eebd0479230cc796593d17684ece83d550310ebafe226c16bf2d40ecfdae35  main.js
+          ca86fcfb66db1a5d75c178f1d511dbc68751320628d9ae4a9350f4dc9435f761  manifest.json
+          103ece8a0a3809e74c084b5cd1f902800590ea9e33bfa29d9b91b49114b4bc26  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.0.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.0.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.0.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Кнопка «+» следует за курсором. Щелчок по цитате возвращает к тексту. В списке «Все привязки» видно больше контекста и выделена вся текущая цитата.
+          - Удаление можно отменить кнопкой или Ctrl+Z в панели. После перезапуска доступна команда «Восстановить удалённую подклейку».
+          - Сохраняются исходная цитата и история привязки. Если текст исчез, связь остаётся у границы удаления. Неоднозначные места требуют ручной перепривязки.
+          - Начальная загрузка отложена до готовности Obsidian. При временной недоступности файлов чтение повторяется.
+          
+          Локальный журнал с текстами удалённых подклеек, снимками связанных глав и резервными копиями индекса хранится в профиле пользователя в каталоге `.yule-podkleyka` отдельно для каждого пути хранилища. При переносе хранилища сам журнал за ним не переезжает.
+          
+          Перед обновлением сохрани резервную копию. Закрой Obsidian, замени только main.js, manifest.json и styles.css в .obsidian/plugins/yule-podkleyka/. Оставь data.json на месте.
+          
+          Пройдены 49 автоматических тестов на вымышленных данных. Проверка Live Preview в Obsidian на Windows ещё предстоит.
+          NOTES
+      - name: Release 0.4.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.0 main.js manifest.json styles.css yule-podkleyka-0.4.0.zip \
+            --target 6b774fa87a920186fa365fbc5b79941bd10a5bdf --title 'yule-podkleyka 0.4.0' --notes-file notes.md
