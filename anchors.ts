@@ -1,4 +1,37 @@
-import type { ChangeSet } from '@codemirror/state'
+/*! diff
+BSD 3-Clause License
+
+Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+*/
+import { diffChars } from 'diff'
+import { ChangeSet } from '@codemirror/state'
 
 export interface Place {
   id: string
@@ -62,27 +95,91 @@ function capture(p: Place, doc: string, sig: string) {
   return p
 }
 
-// After edits made outside this editor, accept only one complete context match.
-export function resolve(p: Place, doc: string, sig = stamp(doc)) {
-  if (p.title) {
-    p.lost = false
-    return true
+// Canonical punctuation is only a search key. Each boundary maps back to
+// a UTF-16 offset in the original document, including multi-character dashes.
+function typography(text: string) {
+  const edges = [0]
+  let key = ''
+  const tokens = /--+|\.{3}|[ \t\u00a0\u202f\u2009]+|[\s\S]/g
+  for (const [s] of text.matchAll(tokens)) {
+    if (/^[-‐‑‒–—―−]/.test(s)) key += '-'
+    else if (/^[«»„“”‟"]/u.test(s)) key += '"'
+    else if (/^[‘’‚‛'‹›]/u.test(s)) key += "'"
+    else if (/^[ \t\u00a0\u202f\u2009]/.test(s)) key += ' '
+    else key += s === '...' ? '…' : s
+    edges.push(edges[edges.length - 1] + s.length)
   }
-  if (p.stamp === sig) {
+  return { key, edges }
+}
+function restoreContext(
+  p: Place,
+  doc: string,
+  sig: string,
+  normalized?: ReturnType<typeof typography>,
+) {
+  if (p.ambiguous || p.to - p.from > p.quote.length || !(p.left || p.right || p.quote)) return false
+  const raw = p.left + p.quote + p.right
+  const old = typography(raw)
+  const next = normalized ?? typography(doc)
+  if (!p.left && !p.right && old.key !== next.key) return false
+  const pos = next.key.indexOf(old.key)
+  if (pos < 0 || pos !== next.key.lastIndexOf(old.key)) return false
+  const start = old.edges.indexOf(p.left.length)
+  const end = old.edges.indexOf(p.left.length + p.quote.length)
+  if (start < 0 || end < 0) return false
+  p.from = next.edges[pos + start]
+  p.to = next.edges[pos + end]
+  capture(p, doc, sig)
+  return true
+}
+
+export function resolve(p: Place, doc: string, sig = stamp(doc)) {
+  if (p.title || p.stamp === sig) {
     p.lost = false
     delete p.removed
     return true
   }
   p.lost = true
-  if (p.removed || p.ambiguous || p.to - p.from > p.quote.length || !(p.left || p.right))
-    return false
-  const key = p.left + p.quote + p.right
-  const i = doc.indexOf(key)
-  if (i < 0 || doc.indexOf(key, i + 1) >= 0) return false
-  p.from = i + p.left.length
-  p.to = p.from + p.quote.length
-  capture(p, doc, sig)
-  return true
+  return restoreContext(p, doc, sig)
+}
+
+// Keep real editor edits precise. Only expand replacement ranges, never
+// realign a single insertion or deletion against repeated neighbouring words.
+function changesInside(before: string, after: string, changes: ChangeSet) {
+  const edits: { from: number; to: number; insert: string }[] = []
+  changes.iterChangedRanges((a, b, c, d) => {
+    const replacement = after.slice(c, d)
+    if (a === b || c === d || (b - a === 1 && d - c === 1)) {
+      edits.push({ from: a, to: b, insert: replacement })
+      return
+    }
+    const chunks = diffChars(before.slice(a, b), replacement, { maxEditLength: 1024, timeout: 80 })
+    if (!chunks) {
+      // A very large rewrite has no reliable edit mapping. Context recovery
+      // still works, even for thousands of typographic substitutions.
+      edits.push({ from: a, to: b, insert: replacement })
+      return
+    }
+    let from = a,
+      to = a,
+      insert = ''
+    function flush() {
+      if (to !== from || insert) edits.push({ from, to, insert })
+      from = to
+      insert = ''
+    }
+    for (const chunk of chunks) {
+      if (chunk.added) insert += chunk.value
+      else if (chunk.removed) to += chunk.value.length
+      else {
+        flush()
+        to += chunk.value.length
+        from = to
+      }
+    }
+    flush()
+  }, true)
+  return ChangeSet.of(edits, before.length)
 }
 
 // CodeMirror can undo many Backspace transactions at once. Remember the
@@ -107,6 +204,21 @@ function pointWord(doc: string, pos: number) {
 export function follow(places: Place[], before: string, after: string, changes: ChangeSet) {
   const prev = stamp(before),
     next = stamp(after)
+  if (prev === next) return
+  const replacements: Span[] = []
+  changes.iterChangedRanges((a, b, c, d) => {
+    if (a < b && c < d && (b - a > 1 || d - c > 1)) replacements.push({ from: a, to: b })
+  }, true)
+  const broad = replacements.length > 0
+  const old = broad ? typography(before) : undefined
+  const updated = broad ? typography(after) : undefined
+  const equivalent = old && updated && old.key === updated.key
+  const positions = equivalent
+    ? new Map(old.edges.map((pos, i) => [pos, updated.edges[i]]))
+    : undefined
+  // A punctuation-only rewrite maps boundaries directly in linear time.
+  let diff = changes
+  if (broad && !equivalent) diff = changesInside(before, after, changes)
   let deleting = after.length < before.length
   changes.iterChangedRanges((_a, _b, c, d) => {
     if (c !== d) deleting = false
@@ -134,14 +246,50 @@ export function follow(places: Place[], before: string, after: string, changes: 
       continue
     }
     const { from, to } = p
+    if (positions) {
+      const start = positions.get(from),
+        end = positions.get(to)
+      if (start === undefined || end === undefined) {
+        // A caret between the two hyphens of "--" has no interior offset
+        // in a single em dash. Map it to the trailing boundary of that token.
+        const edge = (pos: number) => {
+          const index = old!.edges.findIndex((n) => n >= pos)
+          return updated!.edges[index]
+        }
+        p.from = start ?? edge(from)
+        p.to = end ?? edge(to)
+        if (from !== to && p.from === p.to) {
+          p.from = from
+          p.to = to
+          p.lost = true
+          continue
+        }
+      } else {
+        p.from = start
+        p.to = end
+      }
+      capture(p, after, next)
+      erasures.delete(p)
+      continue
+    }
     if (deleting && run?.last !== prev) {
       run = { id: p.id, from, to, original: prev, last: prev }
       erasures.set(p, run)
     }
     if (!deleting) erasures.delete(p)
     let removed = false
-    changes.iterChangedRanges((a, b) => {
-      if (from === to ? a < from && b > from : a <= from && b >= to) removed = true
+    let replaced = false
+    const word = from === to ? pointWord(before, from) : undefined
+    diff.iterChangedRanges((a, b, c, d) => {
+      if (
+        a < b &&
+        (from === to
+          ? (a < from && b > from) || (word && a <= word.from && b >= word.to)
+          : a <= from && b >= to)
+      ) {
+        if (c === d) removed = true
+        else replaced = true
+      }
       if (deleting && run && from === to && !run.word && a <= from && b >= from)
         run.word = pointWord(before, from)
     })
@@ -150,18 +298,69 @@ export function follow(places: Place[], before: string, after: string, changes: 
       // A sequence of single-letter deletions never crosses a zero-width
       // anchor in one change. Track the remaining part of its original word.
       if (run.word) {
-        run.word.from = changes.mapPos(run.word.from, 1)
-        run.word.to = changes.mapPos(run.word.to, -1)
+        run.word.from = diff.mapPos(run.word.from, 1)
+        run.word.to = diff.mapPos(run.word.to, -1)
         if (run.word.from >= run.word.to) removed = true
       }
     }
-    if (removed) {
+    const touched = replacements.some((r) => r.from <= to && r.to >= from)
+    if (touched && updated && old) {
+      const key = typography(p.left + p.quote + p.right).key
+      const ambiguous = updated.key.indexOf(key) !== updated.key.lastIndexOf(key)
+      const repeatedBefore = old.key.indexOf(key) !== old.key.lastIndexOf(key)
+      // A bulk replacement carries no information about which identical copy survived.
+      if (ambiguous || (repeatedBefore && to - from <= 96)) {
+        p.lost = true
+        delete p.removed
+        continue
+      }
+      if (!p.ambiguous && restoreContext(p, after, next, updated)) continue
+    }
+    const mappedFrom = diff.mapPos(from, from === to ? -1 : 1)
+    const mappedTo = from === to ? mappedFrom : Math.max(mappedFrom, diff.mapPos(to, -1))
+    // A replacement may touch either edge of a selection. Retain the
+    // punctuation if the wider projection is typographically identical.
+    if (from !== to) {
+      const start = diff.mapPos(from, -1),
+        end = diff.mapPos(to, 1)
+      if (
+        (start !== mappedFrom || end !== mappedTo || replaced) &&
+        typography(before.slice(from, to)).key === typography(after.slice(start, end)).key
+      ) {
+        p.from = start
+        p.to = end
+        capture(p, after, next)
+        continue
+      }
+    }
+    if (touched && !removed && !replaced) {
+      // A diff can preserve stray letters even when a whole passage was rewritten.
+      // Demand evidence from the original selection or its immediate surroundings.
+      const was = typography(before.slice(from, to)).key
+      const now = typography(after.slice(mappedFrom, mappedTo)).key
+      const left = typography(p.left).key.slice(-16)
+      const right = typography(p.right).key.slice(0, 16)
+      const sameLeft =
+        left.length > 0 &&
+        typography(after.slice(Math.max(0, mappedFrom - 64), mappedFrom)).key.endsWith(left)
+      const sameRight =
+        right.length > 0 && typography(after.slice(mappedTo, mappedTo + 64)).key.startsWith(right)
+      const sameWords = was.replace(/[^\p{L}\p{N}]+/gu, '') === now.replace(/[^\p{L}\p{N}]+/gu, '')
+      const exact = was.length > 0 && was === now
+      if (!sameLeft && !sameRight && !exact && !(was && now && sameWords)) {
+        p.lost = true
+        delete p.removed
+        continue
+      }
+    }
+    if (removed || replaced || (from !== to && mappedFrom === mappedTo)) {
       p.lost = true
-      p.removed = true
+      if (removed && !replaced) p.removed = true
+      else delete p.removed
       continue
     }
-    p.from = changes.mapPos(from, from === to ? -1 : 1)
-    p.to = from === to ? p.from : Math.max(p.from, changes.mapPos(to, -1))
+    p.from = mappedFrom
+    p.to = mappedTo
     capture(p, after, next)
   }
 }

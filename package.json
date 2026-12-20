@@ -1,17 +1,22 @@
 {
   "name": "yule-podkleyka",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && esbuild main.ts --bundle --platform=node --target=es2020 --format=cjs --external:obsidian --external:@codemirror/* --outfile=main.js",
-    "test": "node --experimental-strip-types --test tests/*.mjs"
+    "test": "node --experimental-strip-types --test tests/*.mjs",
+    "pretest": "npm run build"
   },
   "devDependencies": {
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.13",
     "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0",
     "obsidian": "^1.16.0",
     "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "diff": "^8.0.4"
   }
 }

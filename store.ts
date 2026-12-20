@@ -195,7 +195,13 @@ export class Notebook {
         (c.base === null && !c.text.trim() && c.kind === 'Подклейки')
       )
         return
-      const text = c.text
+      // Never trim a captured manuscript excerpt or a file merely opened for reading.
+      const text =
+        c.kind === 'Подклейки'
+          ? c.text.replace(/(\r\n|\n|\r(?!\n))(?:[ \t]*(?:\r\n|\n|\r))+[ \t]*$/, '$1')
+          : c.text
+      c.text = text
+      if (text === c.base) return
       try {
         if (c.base === null) {
           await this.io.create(c.path, text)
