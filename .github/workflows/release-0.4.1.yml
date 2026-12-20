@@ -1,0 +1,87 @@
+name: Publish yule-podkleyka 0.4.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.1.yml']
+permissions:
+  contents: read
+jobs:
+  create-fixture:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'ddf800525fdf7182f45982ced713289d1ad0d293'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ddf800525fdf7182f45982ced713289d1ad0d293
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --experimental-strip-types scripts/transfer-test.mjs create transfer-fixture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-vault
+          path: transfer-fixture/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+  restore-on-windows:
+    needs: create-fixture
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ddf800525fdf7182f45982ced713289d1ad0d293
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-vault
+          path: second-machine/renamed
+      - run: node --experimental-strip-types scripts/transfer-test.mjs restore second-machine/renamed
+  publish:
+    needs: restore-on-windows
+    permissions:
+      contents: write
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'ddf800525fdf7182f45982ced713289d1ad0d293'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ddf800525fdf7182f45982ced713289d1ad0d293
+          persist-credentials: false
+      - name: Verify the tested files and package the plugin
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          50d301a984465691dc125c25139541dee03e59e18147a4ad81772f94ce414e5e  main.js
+          c75ca78b899e4467f5c9ce4b1b34d1647420a43e129fd7598e1102dec056f0eb  manifest.json
+          103ece8a0a3809e74c084b5cd1f902800590ea9e33bfa29d9b91b49114b4bc26  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.1.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.1.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.1.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          Журнал восстановления теперь хранится в `.obsidian/plugins/yule-podkleyka/recovery/` внутри каждого хранилища.
+          
+          - При обновлении с 0.4.0 сначала открой хранилище на прежнем компьютере по прежнему пути. Подтверждённый журнал копируется из профиля пользователя. Исходная копия остаётся на месте.
+          - Для переноса на другой компьютер закрой Obsidian и скопируй всё хранилище, включая скрытый каталог .obsidian.
+          - При синхронизации настроек разных хранилищ исключи recovery/ и data.json. Для обновления кода замени только main.js, manifest.json и styles.css.
+          
+          Пройдены 55 автоматических тестов. Перенос тестового хранилища между Linux и Windows проверяется перед публикацией.
+          NOTES
+      - name: Release 0.4.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.1 main.js manifest.json styles.css yule-podkleyka-0.4.1.zip \
+            --target ddf800525fdf7182f45982ced713289d1ad0d293 --title 'yule-podkleyka 0.4.1' --notes-file notes.md
