@@ -34,7 +34,6 @@
 .mm-handle:hover {
   background: var(--background-modifier-border-hover);
 }
-.mm-bar,
 .mm-tabs,
 .mm-heading,
 .mm-tools {
@@ -42,14 +41,8 @@
   align-items: center;
   gap: 3px;
 }
-.mm-bar {
-  padding: 5px 10px;
-}
-.mm-bar > :first-child {
-  margin-right: auto;
-}
 .mm-tabs {
-  padding: 0 9px 6px;
+  padding: 5px 6px;
   border-bottom: 1px solid var(--mm-edge);
 }
 .mm-tabs button {
@@ -274,7 +267,7 @@ input.mm-name {
   padding: 5px 2px;
   line-height: 1.2;
 }
-.mm-tabs button:last-child {
+.mm-tabs button:nth-child(3) {
   flex: 1.3;
 }
 .mm-panel .mm-place-text {
@@ -293,7 +286,8 @@ input.mm-name {
   box-shadow: inset 0 -2px 0 #338780;
 }
 .mm-card.mm-hit {
-  box-shadow: inset 3px 0 0 #58b3ac;
+  box-shadow: none;
+  border: 1px solid #58b3ac;
 }
 .mm-card.mm-hit .mm-title {
   flex: 0 1 auto;
@@ -329,5 +323,58 @@ input.mm-name {
 }
 .mm-panel .mm-heading .clickable-icon {
   padding: 3px;
+  flex-shrink: 0;
+}
+
+.mm-panel:focus {
+  outline: none;
+}
+.mm-panel .mm-tabs .clickable-icon {
+  flex: 0 0 auto;
+  align-self: center;
+}
+.mm-panel.mm-chapter {
+  padding-left: 23px;
+}
+.mm-panel .mm-floating {
+  position: absolute;
+  left: 4px;
+  transform: translateY(-50%);
+  z-index: 6;
+  background: var(--background-secondary);
+  padding: 2px;
+}
+.mm-panel .mm-part-plus {
+  align-self: flex-start;
+  margin: 4px 8px;
+}
+.mm-panel .mm-undo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.mm-panel .mm-undo button {
+  font-size: inherit;
+  height: auto;
+  padding: 4px;
+}
+.mm-panel .mm-card.is-active {
+  border: 1px solid var(--interactive-accent);
+  box-shadow: none;
+}
+.mm-panel .mm-place.mm-origin .mm-fragment,
+.mm-panel .mm-place.mm-origin mark {
+  font-weight: 700;
+}
+.mm-warning > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.mm-warning .clickable-icon {
   flex-shrink: 0;
 }

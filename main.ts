@@ -19,7 +19,9 @@ import {
   type DecorationSet,
 } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
-import { follow, place, titlePlace, resolve, stamp, wordRanges, type Place } from './anchors.ts'
+import { place, titlePlace, resolve, stamp, wordRanges, type Place } from './anchors.ts'
+import { Journal, type Index } from './journal.ts'
+import { Recovery } from './recovery.ts'
 import { bands } from './layout.ts'
 import { Notebook, type Card, type Kind } from './store.ts'
 
@@ -64,7 +66,28 @@ function action(parent: HTMLElement, label: string, icon: string, fn: () => void
     cls: 'clickable-icon',
     attr: { 'aria-label': label, title: label },
   })
-  setIcon(b, icon)
+  if (icon === 'relink') {
+    const svg = b.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    for (const [name, value] of Object.entries({
+      viewBox: '0 0 24 24',
+      width: '16',
+      height: '16',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.8',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    }))
+      svg.setAttribute(name, value)
+    const path = b.ownerDocument.createElementNS(svg.namespaceURI, 'path')
+    path.setAttribute(
+      'd',
+      'M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3',
+    )
+    svg.append(path)
+    b.append(svg)
+  } else setIcon(b, icon)
   b.onclick = (e) => {
     e.stopPropagation()
     fn()
@@ -136,10 +159,37 @@ export default class Margins extends Plugin {
     if (!(f instanceof TFile)) throw Error('Файл недоступен')
     return f
   }
-  async onload() {
+  recovery = new Recovery()
+  ready?: Promise<void>
+  private stopped = false
+  private retry?: number
+  private scan?: number
+  private generation = 0
+  private additions = new Map<string, string>()
+  private loaded = false
+  onload() {
+    this.app.workspace.onLayoutReady(() => {
+      if (this.stopped) return
+      this.ready = this.start().catch((err) => {
+        new Notice('Подклейки не загружены. ' + String(err), 10000)
+      })
+    })
+  }
+  async start() {
     const vault = this.app.vault,
       ws = this.app.workspace
-    const data = await this.loadData()
+    const adapter = vault.adapter
+    const disk =
+      adapter && 'getBasePath' in adapter && typeof adapter.getBasePath === 'function'
+        ? new Journal(
+            adapter.getBasePath(),
+            this.manifest.dir ?? vault.configDir + '/plugins/' + this.manifest.id,
+          )
+        : undefined
+    const snapshot = disk ? await disk.load() : undefined
+    const data: Index = snapshot?.index ?? (await this.loadData()) ?? { rows: [] }
+    if (snapshot) this.recovery = new Recovery(snapshot.memory)
+    if (this.stopped) return
     this.width = data?.width ?? 320
     const managed = new Set<string>(data?.managed ?? [])
     const ensure = async (path: string) => {
@@ -221,14 +271,24 @@ export default class Margins extends Plugin {
           await vault.trash(file, false)
           await cleanup(path)
         },
-        index: (rows) => this.saveData({ rows, width: this.width, managed: [...managed] }),
+        index: async (rows, undo) => {
+          const index = { ...data, rows }
+          if (this.width !== 320 || data.width !== undefined) index.width = this.width
+          if (managed.size || data.managed !== undefined) index.managed = [...managed]
+          if (disk) await disk.save({ index, undo, memory: structuredClone(this.recovery.memory) })
+          else await this.saveData({ ...index, undo })
+        },
       },
       (message) => {
         new Notice(message, 8000)
         this.panel?.render()
       },
     )
-    await this.book.load(data?.rows ?? [])
+    await this.book.load(data?.rows ?? [], snapshot?.undo ?? (data.undo as any) ?? [])
+    if (this.stopped) return
+    this.loaded = true
+    this.retryUnavailable()
+
     const host = this
     this.registerEditorExtension(
       ViewPlugin.fromClass(
@@ -251,7 +311,10 @@ export default class Margins extends Plugin {
               u.transactions.some((t) => t.effects.some((e) => e.is(redraw)))
             )
               this.decorations = host.marks(u.view)
-            if (u.view === host.cm && (u.docChanged || u.geometryChanged || u.viewportChanged))
+            if (
+              u.view === host.cm &&
+              (u.docChanged || u.selectionSet || u.geometryChanged || u.viewportChanged)
+            )
               host.panel?.layout()
           }
         },
@@ -271,15 +334,31 @@ export default class Margins extends Plugin {
       }),
     )
     this.registerEvent(ws.on('layout-change', () => this.switchView()))
-    ws.onLayoutReady(() => this.switchView())
+    this.registerEvent(
+      vault.on('create', (f) => {
+        if (f instanceof TFile) {
+          const c = this.book.cards.find((c) => c.path === f.path)
+          if (c?.problem === 'Файл недоступен')
+            void this.book.refresh(c).then(() => this.panel?.render())
+          else void this.checkClosed(f)
+        }
+      }),
+    )
     this.registerEvent(
       vault.on('modify', (f) => {
         const c = this.book.cards.find((c) => c.path === f.path)
-        if (c) this.book.refresh(c).then(() => this.panel?.render())
+        if (c)
+          this.book.refresh(c).then(() => {
+            this.retryUnavailable()
+            this.panel?.render()
+          })
+        else if (f instanceof TFile) void this.checkClosed(f)
       }),
     )
     this.registerEvent(
       vault.on('rename', (f, old) => {
+        this.generation++
+        this.recovery.rename(old, f.path)
         this.book.rename(old, f.path)
         if (this.view?.file?.path === renamed(this.path, old, f.path))
           this.path = this.view.file.path
@@ -290,6 +369,7 @@ export default class Margins extends Plugin {
     )
     this.registerEvent(
       vault.on('delete', (f) => {
+        this.generation++
         this.book.deleted(f.path)
         managed.delete(f.path)
         if (this.pending && under(this.path, f.path)) this.pending = undefined
@@ -318,6 +398,122 @@ export default class Margins extends Plugin {
     command('link', 'Связать с активной подклейкой', () => this.link())
     command('cut', 'Снять в запчасти', () => this.spare(true))
     command('copy', 'Сохранить в запчасти перед правкой', () => this.spare(false))
+    this.addCommand({
+      id: 'restore',
+      name: 'Восстановить удалённую подклейку',
+      checkCallback: (checking) => {
+        if (!this.book.undo.length && !this.removing.size) return false
+        if (!checking) void this.restore()
+        return true
+      },
+    })
+    this.switchView()
+    // Hydrate only files referenced by the index, including closed chapters.
+    const paths = new Set(this.book.cards.flatMap((c) => c.places.map((p) => p.path)))
+    for (const path of paths) {
+      if (this.stopped) return
+      const f = vault.getAbstractFileByPath(path)
+      if (f instanceof TFile && path !== this.path) await this.checkClosed(f)
+    }
+  }
+  private retryUnavailable() {
+    clearTimeout(this.retry)
+    if (this.stopped || !this.book.cards.some((c) => c.problem === 'Файл недоступен')) return
+    this.retry = window.setTimeout(async () => {
+      for (const c of this.book.cards)
+        if (!this.stopped && c.problem === 'Файл недоступен') await this.book.refresh(c)
+      this.panel?.render()
+      this.retryUnavailable()
+    }, 5000)
+  }
+  private live(path: string) {
+    for (const l of this.app.workspace.getLeavesOfType('markdown')) {
+      const v = l.view
+      if (v instanceof MarkdownView && v.file?.path === path && v.getMode() === 'source')
+        return norm(v.editor.getValue())
+    }
+  }
+  private async checkClosed(file: TFile) {
+    const path = file.path
+    if (this.stopped || path === this.path || this.isRecord(path)) return
+    const ps = this.book.cards.flatMap((c) => c.places.filter((p) => p.path === path))
+    if (!ps.length) return
+    try {
+      const cached = this.recovery.docs[path]
+      const text = this.live(path) ?? norm(await this.app.vault.read(file))
+      if (
+        this.stopped ||
+        path !== file.path ||
+        path === this.path ||
+        this.recovery.docs[path] !== cached
+      )
+        return
+      this.book.reappeared(path)
+      this.recovery.observe(path, ps, text)
+      this.track(path, cached, text)
+      this.book.schedule()
+      this.panel?.render()
+    } catch {
+      /* Keep the last known chapter intact on a transient read failure. */
+    }
+  }
+  private track(path: string, before: string | undefined, after: string) {
+    this.generation++
+    if (before !== undefined && before !== after) {
+      if (!this.additions.has(path)) this.additions.set(path, before)
+    }
+    clearTimeout(this.scan)
+    this.scan = window.setTimeout(() => void this.findMoves(this.generation), 550)
+  }
+  private async findMoves(version: number) {
+    const changes = new Map(this.additions)
+    if (version !== this.generation) return
+    const lost = this.book.cards
+      .flatMap((c) => c.places)
+      .filter((p) => p.removed && p.lost && !p.missing)
+    if (!changes.size || !lost.length || !this.app.vault.getMarkdownFiles) {
+      this.additions.clear()
+      return
+    }
+    const root = (p: string) => (parent(p) ? p.split('/')[0] : '')
+    for (const dir of new Set(lost.map((p) => root(p.path)))) {
+      const docs = new Map<string, string>()
+      // Do not scan a book on ordinary keystrokes or on every deletion.
+      const candidates = lost.filter(
+        (p) =>
+          root(p.path) === dir &&
+          [...changes].some(([path, before]) => {
+            if (path === p.path || root(path) !== dir) return false
+            const after = this.live(path) ?? this.recovery.docs[path]
+            return (
+              after !== undefined &&
+              this.recovery.isNew(p, before) &&
+              !this.recovery.isNew(p, after)
+            )
+          }),
+      )
+      if (!candidates.length) continue
+      try {
+        for (const f of this.app.vault.getMarkdownFiles()) {
+          if (this.stopped || version !== this.generation) return
+          if (root(f.path) !== dir || this.isRecord(f.path)) continue
+          docs.set(f.path, this.live(f.path) ?? norm(await this.app.vault.read(f)))
+        }
+      } catch {
+        continue
+      }
+      if (this.stopped || version !== this.generation) return
+      for (const p of candidates) {
+        const added = new Set<string>()
+        for (const [path, before] of changes) if (this.recovery.isNew(p, before)) added.add(path)
+        if (this.recovery.transfer(p, docs, added)) {
+          this.book.schedule()
+          this.panel?.render()
+          this.syncSources(true)
+        }
+      }
+    }
+    if (this.generation === version) this.additions.clear()
   }
   isRecord(path: string) {
     return (
@@ -395,7 +591,9 @@ export default class Margins extends Plugin {
       if (!resolve(q, doc)) {
         box.createDiv({
           text:
-            (p.removed ? 'Привязанный текст удалён' : 'Нужна перепривязка') + ' · ' + shortQuote(p),
+            (p.removed ? 'Фрагмент удалён, связь сохранена' : 'Нужна перепривязка') +
+            ' · ' +
+            shortQuote(p),
         })
         return
       }
@@ -408,8 +606,14 @@ export default class Margins extends Plugin {
           text: (heading ? heading.heading + ' · ' : '') + 'Строка ' + (line + 1),
         })
       }
-      const n = mode === 'source' ? 320 : mode === 'preview' ? 450 : 42
-      const limit = mode === 'source' ? 240 : mode === 'preview' ? Infinity : 90
+      const columns = Math.max(18, Math.floor((box.clientWidth || this.width - 88) / 7.4))
+      const n =
+        mode === 'source'
+          ? 320
+          : mode === 'preview'
+            ? 450
+            : Math.max(columns, Math.round((columns * 5 - (q.to - q.from)) / 2))
+      const limit = mode === 'source' ? 240 : Infinity
       const text = box.createDiv('mm-fragment')
       const start = q.from === 0 ? 0 : doc.lastIndexOf('\n', q.from - 1) + 1
       const end = doc.indexOf('\n', q.from)
@@ -519,10 +723,14 @@ export default class Margins extends Plugin {
   }
   resolvePlaces() {
     const doc = this.cm!.state.doc.toString()
+    const active = this.cm!.state.field(editorInfoField, false)?.file?.path
+    if (active && active !== this.path) return
+    this.book.reappeared(this.path)
     const places = this.here()
     if (places.length) {
-      const sig = stamp(doc)
-      for (const p of places) resolve(p, doc, sig)
+      const was = this.recovery.docs[this.path]
+      this.recovery.observe(this.path, places, doc)
+      this.track(this.path, was, doc)
       this.book.schedule()
     }
   }
@@ -542,7 +750,7 @@ export default class Margins extends Plugin {
       this.panel?.prompt()
     }
     const places = this.here().filter((p) => !p.title)
-    if (!places.length) return
+
     const before = u.startState.doc.toString(),
       after = u.state.doc.toString()
     if (before === after) return
@@ -551,7 +759,9 @@ export default class Margins extends Plugin {
       this.resolvePlaces()
       return
     }
-    follow(places, before, after, u.changes)
+    this.track(this.path, before, after)
+    if (!places.length) return
+    this.recovery.observe(this.path, places, after, before, u.changes)
     for (const [card, p] of this.highlights)
       if (p.lost) {
         const remaining = card.places.find((a) => !a.lost && a.path === this.path)
@@ -731,8 +941,15 @@ export default class Margins extends Plugin {
     this.panel?.active()
     this.repaint()
   }
-  add() {
-    const p = this.selection()
+  registerPlace(p: Place) {
+    if (!p.title && this.cm) {
+      const doc = this.cm.state.doc.toString()
+      this.recovery.remember(p, doc)
+      this.recovery.docs[p.path] = doc
+    }
+  }
+  add(p = this.selection()) {
+    this.registerPlace(p)
     this.book.flush()
     const c = this.book.add(p)
     this.kind = c.kind
@@ -747,6 +964,7 @@ export default class Margins extends Plugin {
     if (c.folder || c.archived) return new Notice('Выбери подклейку к главе.')
     if (this.pending) return
     const p = this.selection()
+    this.registerPlace(p)
     c.places.push(p)
     this.book.sync()
     this.syncSources(true)
@@ -777,8 +995,10 @@ export default class Margins extends Plugin {
     if (old) {
       const index = card.places.indexOf(old)
       if (index < 0) return
+      this.recovery.manual(old, candidate, this.cm.state.doc.toString())
       card.places[index] = candidate
     } else card.places.push(candidate)
+    this.registerPlace(candidate)
     this.choose(card, candidate)
     void this.book.sync()
     this.syncSources(true)
@@ -789,38 +1009,65 @@ export default class Margins extends Plugin {
       if (this.selected === card) this.panel?.reveal(card)
     })
   }
-  confirmRemoval(c: Card) {
-    if (!this.book.cards.includes(c) || c.kind !== 'Подклейки') return
-    const dialog = new Modal(this.app)
-    dialog.titleEl.setText('Удалить подклейку?')
-    const body = dialog.contentEl
-    body.createEl('p', { text: c.text.slice(0, 120) + (c.text.length > 120 ? '…' : '') })
-    body.createEl('p', {
-      text:
-        'Файл попадёт в корзину Обсидиана. Подклейка исчезнет из всех глав. Привязок к удалению — ' +
-        c.places.length +
-        '. Текст глав сохранится.',
-    })
-    const actions = body.createDiv('modal-button-container')
-    const cancel = actions.createEl('button', { text: 'Отмена' })
-    cancel.onclick = () => dialog.close()
-    const remove = actions.createEl('button', { cls: 'mod-warning', text: 'В корзину' })
-    remove.onclick = async () => {
-      remove.disabled = true
-      dialog.close()
+  removing = new Set<Card>()
+  private removals = Promise.resolve()
+  removeCard(c: Card) {
+    if (this.removing.has(c) || c.problem) return
+    const row = this.panel?.rows.get(c)
+    const state = {
+      selected: this.selected === c,
+      origin: this.origin?.id,
+      open: this.placesOpen,
+      collapsed: row?.el.hasClass('mm-collapsed'),
+    }
+    row?.input?.blur()
+    this.removing.add(c)
+    if (state.selected) this.choose()
+    this.panel?.render()
+    this.panel?.el.focus({ preventScroll: true })
+    this.removals = this.removals.then(async () => {
       try {
-        await this.book.remove(c)
+        await this.book.remove(c, state)
       } catch {
-        // Notebook.enqueue reports the reason via Notice.
-      }
-      if (!this.book.cards.includes(c)) {
-        if (this.selected === c) this.choose()
+      } finally {
+        this.removing.delete(c)
         this.syncSources(true)
         this.panel?.render()
+        if (!this.book.cards.includes(c)) this.panel?.showUndo()
       }
+    })
+  }
+  async restore() {
+    await this.removals
+    try {
+      const result = await this.book.restore()
+      if (!result) return
+      const { card, state } = result
+      if (this.cm) this.resolvePlaces()
+      for (const p of card.places) {
+        if (p.path === this.path) continue
+        const f = this.app.vault.getAbstractFileByPath(p.path)
+        if (f instanceof TFile) await this.checkClosed(f)
+      }
+      this.panel?.render()
+      const row = this.panel?.rows.get(card)
+      if (row) {
+        if (card.folder) row.collapse(!!state.collapsed)
+        if (state.selected) {
+          this.choose(
+            card,
+            card.places.find((p) => p.id === state.origin),
+          )
+          this.placesOpen = !!state.open
+          this.panel?.active()
+        }
+        this.panel?.reveal(card)
+      }
+      this.panel?.showUndo()
+      this.syncSources(true)
+    } catch {
+      /* Notebook reports conflicts without discarding the entry. */
     }
-    dialog.open()
-    cancel.focus()
   }
   updateHome(c: Card) {
     if (c.places.some((p) => p.path === c.home)) return
@@ -882,6 +1129,7 @@ export default class Margins extends Plugin {
         ? raw.slice(rawOffset(from), rawOffset(to))
         : doc.sliceString(from, to, raw.includes('\r\n') ? '\r\n' : '\n')
     const c = this.book.add(cut ? place(path, doc.toString(), from) : p, 'Запчасти', text)
+    this.registerPlace(c.places[0])
     try {
       await this.book.save(c)
       if (c.problem || c.base !== text || (await this.app.vault.read(this.file(c.path))) !== text)
@@ -914,6 +1162,10 @@ export default class Margins extends Plugin {
     }
   }
   onunload() {
+    this.stopped = true
+    clearTimeout(this.retry)
+    clearTimeout(this.scan)
+    if (!this.loaded) return
     this.unwatch()
     this.detachTitle()
     for (const [view, { el }] of this.sources) {
@@ -944,7 +1196,8 @@ class Panel {
   }
   tabs = new Map<Tab, HTMLButtonElement>()
   rows = new Map<Card, Row>()
-  clear: HTMLElement
+  undo: HTMLElement
+  partPlus: HTMLButtonElement
   raf = 0
   observer: ResizeObserver
   constructor(host: Margins, v: MarkdownView, cm: EditorView) {
@@ -972,13 +1225,52 @@ class Panel {
         host.book.schedule()
       }
     }
-    const bar = this.el.createDiv('mm-bar')
-    this.clear = action(bar, 'Снять выбор', 'circle-slash', () => host.choose())
-    this.plus = action(bar, 'Добавить подклейку', 'plus', () =>
-      this.folder ? this.addFolder() : host.add(),
+    this.el.tabIndex = -1
+    this.el.addEventListener(
+      'keydown',
+      (e) => {
+        if (
+          !(e.ctrlKey || e.metaKey) ||
+          e.shiftKey ||
+          e.altKey ||
+          (e.code !== 'KeyZ' && e.key.toLowerCase() !== 'z')
+        )
+          return
+        if ((e.target as HTMLElement).closest('input,textarea,[contenteditable=true],.cm-editor'))
+          return
+        if (!host.book.undo.length && !host.removing.size) return
+        e.stopPropagation()
+        e.preventDefault()
+        void host.restore()
+      },
+      true,
     )
-    action(bar, 'Свернуть панель', 'panel-right-close', () => host.toggle())
-    this.upper = this.el.createDiv('mm-upper')
+    this.el.addEventListener('click', (e) => {
+      if (
+        !(e.target as HTMLElement).closest(
+          '.mm-card,button,.mm-place,.mm-prompt,.mm-undo,.mm-handle',
+        )
+      ) {
+        host.choose()
+        this.el.focus({ preventScroll: true })
+      }
+    })
+    let original: Place | undefined
+    this.plus = action(this.el, 'Добавить подклейку', 'plus', () => {
+      const p = original
+      original = undefined
+      if (p && (p.path !== host.path || (!p.title && p.stamp !== stamp(cm.state.doc.toString()))))
+        return
+      host.add(p)
+    })
+    this.plus.addClass('mm-floating')
+    this.plus.onpointercancel = () => {
+      original = undefined
+    }
+    this.plus.onmousedown = (e) => {
+      original = host.selection()
+      e.preventDefault()
+    }
     const tabs = this.el.createDiv('mm-tabs')
     for (const k of Object.keys(tabsLabels) as Tab[]) {
       const b = tabs.createEl('button', { text: tabsLabels[k] })
@@ -992,6 +1284,14 @@ class Panel {
       }
       this.tabs.set(k, b)
     }
+    action(tabs, 'Свернуть панель', 'panel-right-close', () => host.toggle())
+    this.upper = this.el.createDiv('mm-upper')
+    this.partPlus = action(this.el, 'Добавить подклейку ко всей части', 'plus', () =>
+      this.addFolder(),
+    )
+    this.partPlus.addClass('mm-part-plus')
+    this.undo = this.el.createDiv('mm-undo')
+    this.undo.hidden = true
     this.message = this.el.createDiv('mm-prompt')
     this.list = this.el.createDiv('mm-list')
     this.stage = this.list.createDiv('mm-stage')
@@ -1010,13 +1310,24 @@ class Panel {
       },
       { passive: false },
     )
-    this.list.onclick = (e) => {
-      if (e.target === this.stage || e.target === this.list) host.choose()
-    }
     this.observer = new ResizeObserver(() => this.layout())
     this.observer.observe(this.list)
     this.observer.observe(cm.scrollDOM)
     cm.scrollDOM.addEventListener('scroll', this.scroll, { passive: true })
+  }
+  showUndo() {
+    this.undo.empty()
+    this.undo.hidden = !this.host.book.undo.length
+    if (this.undo.hidden) return
+    this.undo.createSpan({ text: 'Подклейка удалена' })
+    const button = this.undo.createEl('button', { text: 'Отменить' })
+    button.onclick = () => {
+      button.disabled = true
+      this.el.focus({ preventScroll: true })
+      void this.host.restore().finally(() => {
+        button.disabled = false
+      })
+    }
   }
   private baseline = 0
   scroll = () => {
@@ -1109,16 +1420,17 @@ class Panel {
   }
   render() {
     const h = this.host
-    const cards =
+    const cards = (
       h.kind === 'Часть'
         ? this.folder
           ? h.book.inFolder(this.folder)
           : []
         : h.book.here(h.path).filter((c) => c.kind === h.kind)
+    ).filter((c) => !h.removing.has(c))
     this.list.toggleClass('mm-part', !!this.folder)
-    this.plus.hidden = h.kind === 'Запчасти' || (h.kind === 'Часть' && !this.folder)
-    this.plus.title = this.folder ? 'Добавить подклейку ко всей части' : 'Добавить подклейку'
-    this.plus.setAttribute('aria-label', this.plus.title)
+    this.el.toggleClass('mm-chapter', h.kind === 'Подклейки')
+    this.plus.hidden = h.kind !== 'Подклейки'
+    this.partPlus.hidden = !this.folder
     for (const [k, b] of this.tabs) {
       b.toggleClass('is-active', h.kind === k)
       b.setAttribute('aria-pressed', String(h.kind === k))
@@ -1129,7 +1441,7 @@ class Panel {
         this.rows.delete(c)
       }
     this.stage.querySelector('.mm-empty')?.remove()
-    if (!cards.length)
+    if (!cards.length && h.kind !== 'Подклейки')
       this.stage.createDiv({
         cls: 'mm-empty',
         text:
@@ -1137,9 +1449,7 @@ class Panel {
             ? this.folder
               ? 'Нажми «+», чтобы добавить подклейку ко всей части.'
               : 'У главы нет каталога части.'
-            : h.kind === 'Подклейки'
-              ? 'Поставь курсор в тексте и нажми «+».'
-              : 'Выдели текст и вызови команду для запчастей.',
+            : 'Выдели текст и вызови команду для запчастей.',
       })
     for (const c of cards) {
       let row = this.rows.get(c)
@@ -1160,7 +1470,6 @@ class Panel {
       r.el.toggleClass('mm-hit', h.highlights.has(c))
       r.heading()
     }
-    this.clear.hidden = !h.selected
     this.prompt()
     this.related()
     this.layout()
@@ -1172,7 +1481,7 @@ class Panel {
     this.upper.hidden = !h.placesOpen || !c || c.places.length < 2 || !this.rows.has(c)
     if (this.upper.hidden || !c) return
     const header = this.upper.createDiv('mm-heading')
-    header.createEl('strong', { text: 'Другие привязки' })
+    header.createEl('strong', { text: 'Все привязки' })
     action(header, 'Свернуть', 'chevron-up', () => {
       h.placesOpen = false
       h.preview = undefined
@@ -1182,7 +1491,7 @@ class Panel {
       const item = this.upper.createDiv('mm-place')
       const a = item.createDiv('mm-place-text')
       const local = p.path === h.path
-      item.toggleClass('mm-origin', h.highlights.get(c) === p)
+      item.toggleClass('mm-origin', this.primary(c) === p)
       a.onclick = () => {
         if (local) h.jump(c, p)
         else {
@@ -1195,7 +1504,7 @@ class Panel {
       if (!local) {
         action(tools, 'Открыть в редакторе', 'arrow-up-right', () => void h.openSource(c, p))
       } else if (!p.lost) {
-        action(tools, 'Перепривязать', 'move', () => h.startMove(c, p))
+        action(tools, 'Перепривязать', 'relink', () => h.startMove(c, p))
       }
       action(tools, 'Убрать эту привязку', 'unlink', () => h.unlink(c, p))
     }
@@ -1222,6 +1531,18 @@ class Panel {
     this.raf = requestAnimationFrame(() => {
       this.raf = 0
       if (!this.el.isConnected) return
+      if (this.host.kind === 'Подклейки') {
+        const pos = this.cm.state.selection.main.head
+        const rect = this.cm.coordsAtPos(pos)
+        const box = this.el.getBoundingClientRect()
+        const viewport = this.cm.scrollDOM.getBoundingClientRect()
+        const y = rect
+          ? (rect.top + rect.bottom) / 2
+          : this.cm.documentTop + this.cm.lineBlockAt(pos).top + this.cm.defaultLineHeight / 2
+        this.plus.hidden =
+          y < Math.max(viewport.top, box.top) || y > Math.min(viewport.bottom, box.bottom)
+        this.plus.style.top = y - box.top + 'px'
+      }
       if (this.folder) {
         this.stage.style.height = ''
         for (const row of this.rows.values()) row.el.removeAttribute('style')
@@ -1237,7 +1558,8 @@ class Panel {
         const p = this.primary(c)
         let y = Infinity
         let line: number | null = null
-        if (p && !p.lost && p.from <= cm.state.doc.length) {
+        const at = p?.lost ? p.boundary : p?.from
+        if (p && at !== undefined && at <= cm.state.doc.length) {
           if (p.title) {
             line = -1
             const inline = cm.scrollDOM.querySelector<HTMLElement>('.inline-title')
@@ -1245,16 +1567,16 @@ class Panel {
               ? inline.getBoundingClientRect().top - top
               : 6 - cm.scrollDOM.scrollTop
           } else {
-            line = cm.state.doc.lineAt(p.from).number
-            const rect = cm.coordsAtPos(p.from)
-            y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top
+            line = cm.state.doc.lineAt(at).number
+            const rect = cm.coordsAtPos(at)
+            y = rect ? rect.top - top : base + cm.lineBlockAt(at).top
           }
         }
         return {
           row,
           y,
           line,
-          at: line === null ? Infinity : p?.title ? -1 : (p?.from ?? Infinity),
+          at: line === null ? Infinity : p?.title ? -1 : (at ?? Infinity),
         }
       }).sort((a, b) => a.at - b.at)
       const rows = bands(
@@ -1308,7 +1630,6 @@ class Row {
   other?: HTMLButtonElement
   count?: HTMLElement
   expand?: HTMLButtonElement
-  locate?: HTMLButtonElement
   input?: HTMLTextAreaElement
   component?: Component
   last?: string
@@ -1335,12 +1656,13 @@ class Row {
         }
       })
     } else {
-      this.locate = action(head, 'К месту в тексте', 'locate-fixed', () => {
+      this.title.onclick = (e) => {
+        e.stopPropagation()
         const p = panel.primary(c)
         if (p && !p.lost) h.jump(c, p)
-        else new Notice('Нажми «Перепривязать», затем укажи место.')
-      })
-      this.other = action(head, 'Другие привязки', 'list-tree', () => {
+        else h.choose(c, p)
+      }
+      this.other = action(head, 'Все привязки', 'list-tree', () => {
         if (c.places.length < 2) return
         const open = h.selected !== c || !h.placesOpen
         h.choose(c, panel.primary(c))
@@ -1348,10 +1670,9 @@ class Row {
         panel.related()
       })
       this.count = this.other.createSpan('mm-count')
-      this.rebind = action(head, 'Перепривязать', 'move', () => h.startMove(c, panel.primary(c)))
+      this.rebind = action(head, 'Перепривязать', 'relink', () => h.startMove(c, panel.primary(c)))
     }
-    if (c.kind === 'Подклейки')
-      action(head, 'Удалить подклейку', 'trash-2', () => h.confirmRemoval(c))
+    if (c.kind === 'Подклейки') action(head, 'Удалить подклейку', 'trash-2', () => h.removeCard(c))
     this.warning = this.el.createDiv('mm-warning')
     this.body = this.el.createDiv('mm-body')
     this.body.addEventListener(
@@ -1405,7 +1726,6 @@ class Row {
       this.other.disabled = c.places.length < 2
       this.count.setText(String(c.places.length))
     }
-    if (this.locate) this.locate.disabled = !p || p.lost
     if (this.rebind) this.rebind.hidden = !!p?.lost || c.places.length > 1
   }
   render() {
@@ -1417,13 +1737,9 @@ class Row {
     for (const [i, p] of local.entries()) {
       if (!p.lost) continue
       const box = this.warning.createDiv()
-      const reason = p.removed ? 'Привязанный текст удалён' : 'Нужна перепривязка'
+      const reason = p.removed ? 'Фрагмент удалён, связь сохранена' : 'Нужна перепривязка'
       box.createDiv({ text: reason + ' · ' + (i + 1) + ' · «' + shortQuote(p) + '»' })
-      const button = box.createEl('button', { text: 'Перепривязать' })
-      button.onclick = (e) => {
-        e.stopPropagation()
-        h.startMove(c, p)
-      }
+      action(box, 'Перепривязать', 'relink', () => h.startMove(c, p))
     }
     if (c.problem) {
       this.warning.createDiv({ text: c.problem })
@@ -1440,6 +1756,10 @@ class Row {
       }
     }
     if (this.input || this.last === c.text) return
+    if (c.problem && !c.text) {
+      this.body.empty()
+      return
+    }
     this.last = c.text
     this.component?.unload()
     this.body.empty()
@@ -1453,6 +1773,7 @@ class Row {
     void MarkdownRenderer.render(h.app, c.text, target, c.path, this.component)
   }
   edit(offset?: number) {
+    if (this.c.problem) return
     const { panel, c } = this,
       h = panel.host
     if (h.selected !== c) h.choose(c, panel.primary(c))

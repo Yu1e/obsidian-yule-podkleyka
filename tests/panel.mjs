@@ -78,6 +78,7 @@ const editorLivePreviewField = StateField.define({ create: () => true, update: (
 class TFile {
   constructor(path) {
     this.path = path
+    this.extension = 'md'
   }
 }
 class MarkdownView {}
@@ -135,14 +136,17 @@ const docB = 'Ветер за окном.'
 const first = place(A, docA, 0, 4)
 const point = place(A, docA, 14)
 const third = place(B, docB, 0, 5)
-async function setup(t, rows) {
+async function setup(t, rows, deferred = false) {
   const plugin = new Margins()
   const files = new Map(rows.map((r) => [r.path, 'Заметка ' + r.path]))
   plugin.saved = { rows: structuredClone(rows), width: 320, managed: [] }
   const views = []
-  let current
-  const getFile = (p) =>
-    views.find((v) => v.file.path === p)?.file ?? (files.has(p) ? new TFile(p) : null)
+  let current, ready
+  const identities = new Map()
+  const getFile = (p) => {
+    if (files.has(p) && !identities.has(p)) identities.set(p, new TFile(p))
+    return views.find((v) => v.file.path === p)?.file ?? (files.has(p) ? identities.get(p) : null)
+  }
   const ws = {
     getActiveViewOfType: () => current,
     getLeavesOfType: () => views.map((v) => v.leaf),
@@ -150,18 +154,36 @@ async function setup(t, rows) {
       current = l.view
     },
     on() {},
-    onLayoutReady() {},
+    onLayoutReady(fn) {
+      ready = fn
+      if (!deferred) fn()
+    },
   }
   plugin.app = {
     workspace: ws,
     vault: {
       on() {},
       getAbstractFileByPath: getFile,
+      getMarkdownFiles: () => views.map((v) => v.file),
+      createFolder: async () => {},
+      create: async (path, text) => {
+        assert.ok(!files.has(path))
+        files.set(path, text)
+      },
+      trash: async (file) => {
+        files.delete(file.path)
+      },
       process: async (f, fn) => files.set(f.path, fn(files.get(f.path))),
       read: async (f) => files.get(f.path),
     },
   }
   await plugin.onload()
+  if (deferred) {
+    assert.equal(plugin.book, undefined)
+    assert.equal(plugin.extension, undefined)
+    ready()
+  }
+  await plugin.ready
   for (const [path, text] of [
     [A, docA],
     [B, docB],
@@ -403,4 +425,126 @@ test('Две карточки одного предложения. Перепр�
   await h.book.flush()
   assert.deepEqual(files, before)
   assert.equal(h.saved.rows.length, 2)
+})
+test('Готовность, боковой плюс, исходное выделение, фокус, цитата, свободное место', async (t) => {
+  const { h, cm } = await setup(t, [], true)
+  assert.ok(!h.panel.el.textContent.includes('Поставь курсор'))
+  assert.equal(h.panel.el.querySelector('.mm-bar'), null)
+  assert.equal(h.panel.el.querySelectorAll('.mm-tabs button').length, 4)
+  assert.ok(h.panel.el.querySelector('.mm-tabs [title="Свернуть панель"]'))
+  await at(cm, 7, 12)
+  const plus = h.panel.plus
+  const down = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  plus.dispatchEvent(down)
+  assert.ok(down.defaultPrevented)
+  plus.click()
+  const c = h.book.cards[0],
+    r = h.panel.rows.get(c)
+  assert.equal(c.places[0].quote, 'тихая')
+  assert.equal(document.activeElement, r.input)
+  assert.equal(cm.state.selection.main.from, 7)
+  assert.equal(cm.state.selection.main.to, 12)
+  r.input.value = 'Первая заметка'
+  r.input.dispatchEvent(new Event('input'))
+  r.input.blur()
+  await h.book.flush()
+  await at(cm, 25)
+  r.title.click()
+  await tick()
+  assert.equal(cm.state.selection.main.from, 7)
+  assert.equal(cm.state.selection.main.to, 12)
+  assert.equal(r.other.title, 'Все привязки')
+  assert.ok(r.rebind.querySelector('svg path'))
+  assert.ok(!h.panel.el.querySelector('[title="Снять выбор"],[title="К месту в тексте"]'))
+  h.panel.stage.click()
+  assert.equal(h.selected, undefined)
+})
+test('Удаление без модального окна, Ctrl+Z только в панели, кнопка, команда и несколько отмен', async (t) => {
+  const { h, files, cm } = await setup(t, [
+    row('первый', [first, point, third]),
+    row('следующий', [titlePlace(A)]),
+  ])
+  const old = new Map(files)
+  const saved = structuredClone(h.book.cards[0].places)
+  const del = (c) => h.panel.rows.get(c).el.querySelector('[title="Удалить подклейку"]').click()
+  const key = (el) => {
+    const e = new window.KeyboardEvent('keydown', {
+      key: 'z',
+      code: 'KeyZ',
+      ctrlKey: true,
+      cancelable: true,
+      bubbles: true,
+    })
+    el.dispatchEvent(e)
+    return e.defaultPrevented
+  }
+  const a = h.book.cards[0],
+    b = h.book.cards[1]
+  h.panel.rows.get(a).title.click()
+  del(a)
+  assert.ok(!h.panel.rows.has(a))
+  assert.equal(document.activeElement, h.panel.el)
+  await h.removals
+  assert.equal(files.size, 1)
+  assert.equal(h.panel.undo.hidden, false)
+  assert.ok(!key(cm.contentDOM))
+  assert.ok(key(h.panel.el))
+  await tick()
+  assert.deepEqual(files, old)
+  assert.deepEqual(h.book.cards[0].places, saved)
+  assert.equal(h.selected, h.book.cards[0])
+  del(h.book.cards[0])
+  await h.removals
+  h.panel.rows.get(b).body.click()
+  const input = h.panel.rows.get(b).input
+  assert.ok(!key(input))
+  input.blur()
+  del(b)
+  await h.removals
+  assert.equal(files.size, 0)
+  h.panel.undo.querySelector('button').click()
+  await tick()
+  assert.equal(files.size, 1)
+  assert.equal(commands.get('restore').checkCallback(false), true)
+  await tick()
+  assert.deepEqual(files, old)
+  assert.equal(h.panel.rows.size, 2)
+  assert.equal(commands.get('restore').checkCallback(true), false)
+  assert.deepEqual(h.book.cards[0].places, saved)
+})
+test('Полная длинная цитата и её контекст без обрезки', async (t) => {
+  const { h, cm } = await setup(t, [])
+  const text = 'Слева ' + 'длинное выделение '.repeat(15) + ' справа'
+  cm.dispatch({ changes: { from: 0, to: docA.length, insert: text } })
+  await at(cm, 6, text.length - 7)
+  h.add()
+  const card = h.selected
+  const row = h.panel.rows.get(card)
+  row.input.value = 'Заметка'
+  row.input.dispatchEvent(new Event('input'))
+  row.input.blur()
+  await h.book.flush()
+  await at(cm, 1)
+  h.link()
+  row.other.click()
+  await tick()
+  const all = h.panel.upper.querySelectorAll('.mm-place-text')
+  assert.equal(all.length, 2)
+  assert.equal(all[1].querySelector('mark').textContent, text.slice(6, -7))
+  assert.ok(all[1].querySelector('.mm-fragment').textContent.startsWith('Слева'))
+  assert.ok(all[1].querySelector('.mm-fragment').textContent.endsWith('справа'))
+})
+test('Вырезание и вставка в соседнюю главу через CodeMirror', async (t) => {
+  const p = place(A, docA, 0, 18)
+  const { h, cm, open } = await setup(t, [row('перенос', [p])])
+  const c = h.book.cards[0]
+  cm.dispatch({ changes: { from: 0, to: 18 } })
+  assert.ok(c.places[0].lost)
+  open(1)
+  h.cm.dispatch({ changes: { from: docB.length, insert: '\n' + docA.slice(0, 18) } })
+  await tick(700)
+  assert.equal(c.places[0].path, B)
+  assert.equal(c.places[0].id, p.id)
+  assert.equal(c.places[0].from, docB.length + 1)
+  assert.ok(h.panel.rows.has(c))
 })

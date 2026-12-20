@@ -3,21 +3,21 @@ var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-var __export = (target, all) => {
+var __defNormalProp = (obj, key2, value) => key2 in obj ? __defProp(obj, key2, { enumerable: true, configurable: true, writable: true, value }) : obj[key2] = value;
+var __export = (target2, all) => {
   for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
+    __defProp(target2, name, { get: all[name], enumerable: true });
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
-    for (let key of __getOwnPropNames(from))
-      if (!__hasOwnProp.call(to, key) && key !== except)
-        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    for (let key2 of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key2) && key2 !== except)
+        __defProp(to, key2, { get: () => from[key2], enumerable: !(desc = __getOwnPropDesc(from, key2)) || desc.enumerable });
   }
   return to;
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
-var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+var __publicField = (obj, key2, value) => __defNormalProp(obj, typeof key2 !== "symbol" ? key2 + "" : key2, value);
 
 // main.ts
 var main_exports = {};
@@ -27,7 +27,7 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
 var import_view = require("@codemirror/view");
-var import_state2 = require("@codemirror/state");
+var import_state3 = require("@codemirror/state");
 
 // node_modules/diff/libesm/diff/base.js
 var Diff = class {
@@ -239,6 +239,23 @@ function diffChars(oldStr, newStr, options) {
   return characterDiff.diff(oldStr, newStr, options);
 }
 
+// node_modules/diff/libesm/diff/array.js
+var ArrayDiff = class extends Diff {
+  tokenize(value) {
+    return value.slice();
+  }
+  join(value) {
+    return value;
+  }
+  removeEmpty(value) {
+    return value;
+  }
+};
+var arrayDiff = new ArrayDiff();
+function diffArrays(oldArr, newArr, options) {
+  return arrayDiff.diff(oldArr, newArr, options);
+}
+
 // anchors.ts
 var import_state = require("@codemirror/state");
 function stamp(text) {
@@ -271,8 +288,8 @@ function capture(p, doc, sig) {
   p.left = doc.slice(Math.max(0, p.from - 48), p.from);
   p.right = doc.slice(p.to, p.to + 48);
   p.quote = doc.slice(p.from, Math.min(p.to, p.from + 96));
-  const key = p.left + p.quote + p.right;
-  p.ambiguous = p.to - p.from > p.quote.length || doc.indexOf(key) !== doc.lastIndexOf(key);
+  const key2 = p.left + p.quote + p.right;
+  p.ambiguous = p.to - p.from > p.quote.length || doc.indexOf(key2) !== doc.lastIndexOf(key2);
   p.stamp = sig;
   p.lost = false;
   delete p.removed;
@@ -280,17 +297,17 @@ function capture(p, doc, sig) {
 }
 function typography(text) {
   const edges = [0];
-  let key = "";
+  let key2 = "";
   const tokens = /--+|\.{3}|[ \t\u00a0\u202f\u2009]+|[\s\S]/g;
   for (const [s] of text.matchAll(tokens)) {
-    if (/^[-‐‑‒–—―−]/.test(s)) key += "-";
-    else if (/^[«»„“”‟"]/u.test(s)) key += '"';
-    else if (/^[‘’‚‛'‹›]/u.test(s)) key += "'";
-    else if (/^[ \t\u00a0\u202f\u2009]/.test(s)) key += " ";
-    else key += s === "..." ? "\u2026" : s;
+    if (/^[-‐‑‒–—―−]/.test(s)) key2 += "-";
+    else if (/^[«»„“”‟"]/u.test(s)) key2 += '"';
+    else if (/^[‘’‚‛'‹›]/u.test(s)) key2 += "'";
+    else if (/^[ \t\u00a0\u202f\u2009]/.test(s)) key2 += " ";
+    else key2 += s === "..." ? "\u2026" : s;
     edges.push(edges[edges.length - 1] + s.length);
   }
-  return { key, edges };
+  return { key: key2, edges };
 }
 function restoreContext(p, doc, sig, normalized) {
   if (p.ambiguous || p.to - p.from > p.quote.length || !(p.left || p.right || p.quote)) return false;
@@ -447,9 +464,9 @@ function follow(places, before, after, changes) {
     }
     const touched = replacements.some((r) => r.from <= to && r.to >= from);
     if (touched && updated && old) {
-      const key = typography(p.left + p.quote + p.right).key;
-      const ambiguous = updated.key.indexOf(key) !== updated.key.lastIndexOf(key);
-      const repeatedBefore = old.key.indexOf(key) !== old.key.lastIndexOf(key);
+      const key2 = typography(p.left + p.quote + p.right).key;
+      const ambiguous = updated.key.indexOf(key2) !== updated.key.lastIndexOf(key2);
+      const repeatedBefore = old.key.indexOf(key2) !== old.key.lastIndexOf(key2);
       if (ambiguous || repeatedBefore && to - from <= 96) {
         p.lost = true;
         delete p.removed;
@@ -496,8 +513,8 @@ function follow(places, before, after, changes) {
 }
 function wordRanges(line, offset, start = 0) {
   const ranges = [];
-  const words = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[-‐‑'’][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu;
-  for (const match of line.matchAll(words)) {
+  const words2 = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[-‐‑'’][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu;
+  for (const match of line.matchAll(words2)) {
     const from = start + match.index;
     const to = from + match[0].length;
     if (from < offset && offset < to) return [{ from, to }];
@@ -510,24 +527,145 @@ function wordRanges(line, offset, start = 0) {
   return ranges;
 }
 
-// layout.ts
-function bands(items, width, minimum, tolerance) {
-  const capacity = Math.max(1, Math.floor((width + 8) / (minimum + 8)));
-  const result = [];
-  for (let i = 0; i < items.length; ) {
-    const first = items[i];
-    let end = i + 1;
-    while (end < items.length && first.line !== null && first.line === items[end].line && Math.abs(first.y - items[end].y) <= tolerance)
-      end++;
-    const columns = Math.min(capacity, end - i);
-    while (i < end) {
-      const stop = Math.min(end, i + columns);
-      result.push({ items: items.slice(i, stop), columns });
-      i = stop;
+// journal.ts
+var import_node_fs = require("node:fs");
+var import_node_util = require("node:util");
+var import_node_os = require("node:os");
+var import_node_path = require("node:path");
+var import_node_crypto = require("node:crypto");
+var hash = (s) => (0, import_node_crypto.createHash)("sha256").update(s).digest("hex");
+async function read(path) {
+  try {
+    return await import_node_fs.promises.readFile(path, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return "";
+    throw e;
+  }
+}
+async function atomic(path, text) {
+  const temp = path + "." + (0, import_node_crypto.randomUUID)() + ".tmp";
+  const handle = await import_node_fs.promises.open(temp, "wx", 384);
+  try {
+    try {
+      await handle.writeFile(text);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await import_node_fs.promises.rename(temp, path);
+  } catch (e) {
+    await import_node_fs.promises.unlink(temp).catch(() => {
+    });
+    throw e;
+  }
+}
+function valid(value) {
+  return Array.isArray(value?.rows) && value.rows.every((r) => typeof r.path === "string" && Array.isArray(r.places));
+}
+function parse(s) {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return null;
+  }
+}
+var Journal = class {
+  constructor(vault, pluginDir, profile = (0, import_node_os.homedir)()) {
+    __publicField(this, "root");
+    __publicField(this, "file");
+    __publicField(this, "disk", "");
+    __publicField(this, "saved", "");
+    __publicField(this, "docs", /* @__PURE__ */ new Map());
+    this.file = (0, import_node_path.join)(vault, pluginDir, "data.json");
+    this.root = (0, import_node_path.join)(profile, ".yule-podkleyka", hash((0, import_node_path.resolve)(vault)));
+  }
+  async load() {
+    await import_node_fs.promises.mkdir(this.root, { recursive: true, mode: 448 });
+    this.disk = await read(this.file);
+    let index = parse(this.disk);
+    if (index && typeof index === "object" && !Array.isArray(index) && !("rows" in index))
+      index.rows = [];
+    let found;
+    for (const name of ["state", "previous", "older"]) {
+      const raw = await read((0, import_node_path.join)(this.root, name + ".json"));
+      if (!raw) continue;
+      const s = parse(raw);
+      if (valid(s?.index) && Array.isArray(s.undo) && s.memory?.anchors && s.memory.docs) {
+        found = s;
+        this.saved = raw;
+        break;
+      }
+    }
+    if (!found) {
+      if (this.disk && !valid(index)) throw Error("\u041F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D \u0438\u043D\u0434\u0435\u043A\u0441 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A. \u0417\u0430\u043F\u0438\u0441\u044C \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0430.");
+      return { index: index ?? { rows: [] }, undo: [], memory: { docs: {}, anchors: {} } };
+    }
+    if (valid(index) && found.previous !== hash(this.disk)) found.index = index;
+    for (const [path, key2] of Object.entries(found.memory.docs)) {
+      delete found.memory.docs[path];
+      if (!/^[a-f0-9]{64}$/.test(key2)) continue;
+      const text = await read((0, import_node_path.join)(this.root, key2 + ".txt"));
+      if (hash(text) === key2) {
+        this.docs.set(path, text);
+        found.memory.docs[path] = text;
+      }
+    }
+    return found;
+  }
+  async save(state) {
+    const current = parse(this.disk);
+    const json = valid(current) && (0, import_node_util.isDeepStrictEqual)(current, state.index) ? this.disk : JSON.stringify(state.index, null, 2);
+    if (await read(this.file) !== this.disk)
+      throw Error("\u0418\u043D\u0434\u0435\u043A\u0441 \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0438\u0437\u0432\u043D\u0435. \u041F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438 \u043F\u043B\u0430\u0433\u0438\u043D \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u043F\u0438\u0441\u044C\u044E.");
+    const refs = {};
+    for (const [path, text] of Object.entries(state.memory.docs)) {
+      const key2 = hash(text);
+      if (this.docs.get(path) !== text) {
+        await atomic((0, import_node_path.join)(this.root, key2 + ".txt"), text);
+        this.docs.set(path, text);
+      }
+      refs[path] = key2;
+    }
+    const file = (0, import_node_path.join)(this.root, "state.json"), prev = (0, import_node_path.join)(this.root, "previous.json");
+    const raw = JSON.stringify({
+      ...state,
+      previous: hash(this.disk),
+      memory: { ...state.memory, docs: refs }
+    });
+    if (raw === this.saved && json === this.disk) return;
+    const older = await read(prev);
+    if (this.saved) {
+      if (valid(parse(older)?.index)) await atomic((0, import_node_path.join)(this.root, "older.json"), older);
+      await atomic(prev, this.saved);
+    } else if (valid(parse(this.disk))) {
+      await atomic(
+        prev,
+        JSON.stringify({ index: parse(this.disk), undo: [], memory: { anchors: {}, docs: {} } })
+      );
+    }
+    await atomic(file, raw);
+    this.saved = raw;
+    if (json !== this.disk) {
+      if (await read(this.file) !== this.disk)
+        throw Error("\u0418\u043D\u0434\u0435\u043A\u0441 \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0438\u0437\u0432\u043D\u0435. \u0417\u0430\u043F\u0438\u0441\u044C \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0430.");
+      await atomic(this.file, json);
+      this.disk = json;
+    }
+    const keep = new Set(Object.values(refs));
+    for (const name of ["previous", "older"]) {
+      const s = parse(await read((0, import_node_path.join)(this.root, name + ".json")));
+      for (const k of Object.values(s?.memory?.docs ?? {})) keep.add(k);
+    }
+    for (const name of await import_node_fs.promises.readdir(this.root)) {
+      if (/^[a-f0-9]{64}\.txt$/.test(name) && !keep.has(name.slice(0, -4)))
+        await import_node_fs.promises.unlink((0, import_node_path.join)(this.root, name)).catch(() => {
+        });
     }
   }
-  return result;
-}
+};
+
+// recovery.ts
+var import_state2 = require("@codemirror/state");
 
 // mirror.ts
 var ROOT = "\u041F\u043E\u043B\u044F \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438";
@@ -555,10 +693,391 @@ function safeName(input) {
   return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name) ? "_" + name : name;
 }
 
+// recovery.ts
+var key = (s) => typography(s).key;
+var unique = (doc, needle) => !!needle && doc.indexOf(needle) >= 0 && doc.indexOf(needle) === doc.lastIndexOf(needle);
+function evidence(p, doc) {
+  const { path, from, to, stamp: s } = p;
+  if (doc === void 0)
+    return {
+      path,
+      from,
+      to,
+      stamp: s,
+      quote: p.quote,
+      left: p.left,
+      right: p.right,
+      unique: false,
+      partial: to - from > p.quote.length
+    };
+  const quote = doc.slice(from, to);
+  const start = from ? doc.lastIndexOf("\n", from - 1) + 1 : 0;
+  const end = doc.indexOf("\n", to);
+  const block = doc.slice(start, end < 0 ? void 0 : end);
+  const scope = block.length >= 12 && block.length <= quote.length + 1800 && unique(doc, block) ? { block, offset: from - start } : {};
+  return {
+    ...scope,
+    path,
+    from,
+    to,
+    stamp: s,
+    quote,
+    left: doc.slice(Math.max(0, from - 420), from),
+    right: doc.slice(to, to + 420),
+    unique: unique(doc, quote)
+  };
+}
+function target(e) {
+  if (e.quote) return { text: e.quote, offset: 0 };
+  const text = e.left + e.right;
+  const range = wordRanges(text, e.left.length).find(
+    (r) => r.from < e.left.length && e.left.length < r.to
+  );
+  if (!range) return { text: "", offset: 0 };
+  return { text: text.slice(range.from, range.to), offset: e.left.length - range.from };
+}
+function set(p, doc, pos, path = p.path) {
+  delete p.removed;
+  delete p.boundary;
+  delete p.missing;
+  delete p.title;
+  Object.assign(p, place(path, doc, pos.from, pos.to, p.id));
+}
+function inBlock(e, doc) {
+  if (!e.block || e.offset === void 0) return;
+  const old = typography(e.block), now = typography(doc);
+  if (!unique(now.key, old.key)) return;
+  const i = now.key.indexOf(old.key), a = old.edges.indexOf(e.offset), b = old.edges.indexOf(e.offset + e.quote.length);
+  if (a >= 0 && b >= 0) return { from: now.edges[i + a], to: now.edges[i + b] };
+}
+function words(before, after) {
+  const split = (s) => s.match(/[\p{L}\p{M}\p{N}]+|[ \t]+|[^\p{L}\p{M}\p{N}]/gu) ?? [];
+  const chunks = diffArrays(split(before), split(after), { maxEditLength: 600, timeout: 80 });
+  if (!chunks) return;
+  let from = 0, to = 0, insert = "";
+  const edits = [];
+  function flush() {
+    if (from !== to || insert) edits.push({ from, to, insert });
+    from = to;
+    insert = "";
+  }
+  for (const chunk of chunks) {
+    const str = chunk.value.join("");
+    if (chunk.added) insert += str;
+    else if (chunk.removed) to += str.length;
+    else {
+      flush();
+      from = to += str.length;
+    }
+  }
+  flush();
+  return import_state2.ChangeSet.of(edits, before.length);
+}
+function wordBoundary(s, pos) {
+  const alpha = /[\p{L}\p{M}\p{N}]/u;
+  return !alpha.test(s[pos - 1] ?? "") || !alpha.test(s[pos] ?? "");
+}
+function locate(e, doc, allowBare) {
+  if (e.partial) return;
+  const block = inBlock(e, doc);
+  if (block) return block;
+  const token = target(e);
+  const norm2 = typography(doc), needle = typography(token.text);
+  const len = needle.key.length;
+  const start = needle.edges.indexOf(token.offset);
+  if (start < 0) return;
+  const left = key(e.left.slice(0, e.left.length - token.offset));
+  const right = key(e.right.slice(e.quote ? 0 : token.text.length - token.offset));
+  const pos = (i) => ({
+    from: norm2.edges[i + start],
+    to: norm2.edges[i + (e.quote ? len : start)]
+  });
+  const matches = /* @__PURE__ */ new Map();
+  const prevSentence = left.match(/[^.!?…\n]+[.!?…]?\s*$/u)?.[0] ?? "";
+  const nextSentence = right.match(/^\s*[^.!?…\n]+[.!?…]?/u)?.[0] ?? "";
+  if (prevSentence.length >= 8 && nextSentence.length >= 8 && unique(norm2.key, prevSentence + needle.key + nextSentence)) {
+    return pos(norm2.key.indexOf(prevSentence + needle.key + nextSentence) + prevSentence.length);
+  }
+  for (const n of [180, 80, 40, 20, 10]) {
+    const l = left.slice(-n), r = right.slice(0, n);
+    const both = l + needle.key + r;
+    if (l.length + r.length >= Math.min(16, left.length + right.length) && l.length + r.length && unique(norm2.key, both))
+      return pos(norm2.key.indexOf(both) + l.length);
+    for (const [a, b] of [
+      [l, ""],
+      ["", r]
+    ]) {
+      const part = a + needle.key + b;
+      if (a.length + b.length >= 16 && unique(norm2.key, part)) {
+        const i = norm2.key.indexOf(part) + a.length;
+        matches.set(i, pos(i));
+      }
+    }
+  }
+  if (matches.size === 1) return [...matches.values()][0];
+  if (!matches.size && allowBare && len && unique(norm2.key, needle.key))
+    return pos(norm2.key.indexOf(needle.key));
+}
+function bracket(e, doc) {
+  const t = target(e);
+  if (!t.text || e.partial) return;
+  const l = e.left.slice(0, e.left.length - t.offset).slice(-48);
+  const r = e.right.slice(e.quote ? 0 : t.text.length - t.offset).slice(0, 48);
+  if (l.length + r.length < 6 || l && !unique(doc, l) || r && !unique(doc, r)) return;
+  const from = l ? doc.indexOf(l) + l.length : 0, to = r ? doc.indexOf(r) : doc.length;
+  const middle = doc.slice(from, to);
+  if (!middle.trim() || middle.length > Math.max(t.text.length * 3, 24) || !t.text.includes("\n") && middle.includes("\n"))
+    return;
+  if (!e.quote) {
+    if (!/^[\p{L}\p{M}\p{N}-]+$/u.test(middle)) return;
+    const at = from + Math.min(t.offset, Math.max(0, middle.length - 1));
+    return { from: at, to: at };
+  }
+  return { from, to };
+}
+var Recovery = class {
+  constructor(memory = { docs: {}, anchors: {} }) {
+    __publicField(this, "memory");
+    this.memory = memory;
+  }
+  get docs() {
+    return this.memory.docs;
+  }
+  remember(p, doc, move = false) {
+    if (p.title) return;
+    const table = this.memory.anchors;
+    const item = table[p.id];
+    if (!item) {
+      const initial = evidence(p, doc);
+      table[p.id] = { original: initial, last: initial, history: [] };
+      return;
+    }
+    if (doc === void 0 || p.lost) return;
+    const last = item.last;
+    if (item.original.partial && item.original.stamp === p.stamp && item.original.from === p.from && item.original.to === p.to) {
+      item.original = evidence(p, doc);
+    }
+    if (last.stamp === p.stamp && last.path === p.path && last.from === p.from && last.to === p.to && !last.partial && !move)
+      return;
+    if (move || last.path !== p.path || Math.abs(last.from - p.from) >= 24) {
+      item.history.push(last);
+    }
+    item.last = evidence(p, doc);
+    delete item.erased;
+  }
+  manual(old, p, doc) {
+    this.remember(old);
+    p.id = old.id;
+    this.remember(p, doc, true);
+  }
+  rename(old, next) {
+    for (const path of Object.keys(this.docs)) {
+      const now = renamed(path, old, next);
+      if (now !== path) {
+        this.docs[now] = this.docs[path];
+        delete this.docs[path];
+      }
+    }
+  }
+  observe(path, ps, doc, previous, changes) {
+    const before = previous ?? this.docs[path];
+    const points = ps.filter((p) => p.path === path && !p.title && !p.missing);
+    if (!points.length) return;
+    const sig = stamp(doc);
+    const prior = before === void 0 ? "" : stamp(before);
+    const changed = before !== void 0 && before !== doc;
+    const edits = changed ? changes ?? import_state2.ChangeSet.of({ from: 0, to: before.length, insert: doc }, before.length) : void 0;
+    let bulk = !changes;
+    edits?.iterChangedRanges((a, b, c, d) => {
+      if (b - a > 1 && d - c > 0) bulk = true;
+    });
+    const diff = edits && bulk ? changesInside(before, doc, edits) : edits;
+    let wordDiff;
+    let oldKey, newKey;
+    for (const p of points) if (!p.id) p.id = crypto.randomUUID();
+    const saved = points.map((p) => ({ ...p }));
+    for (const p of points) {
+      if (p.stamp === prior) this.remember(p, before);
+      else if (p.stamp === sig) this.remember(p, doc);
+      else this.remember(p);
+    }
+    if (edits) follow(points, before, doc, edits);
+    else for (const p of points) resolve(p, doc, sig);
+    for (const [i, p] of points.entries()) {
+      const old = saved[i], trace = this.memory.anchors[p.id];
+      const was = trace.last;
+      let moved = false;
+      const direct = old.stamp === prior && !old.lost;
+      const token = target(was);
+      if (edits && direct && !was.partial) {
+        const oldFrom = old.from - token.offset, oldTo = oldFrom + token.text.length;
+        let replaced = false, cut = false, wide = false;
+        edits.iterChangedRanges((a, b, c, d) => {
+          if (a <= oldFrom && b >= oldTo && b > a) {
+            if (c === d) cut = true;
+            else if (a === oldFrom && b === oldTo) replaced = true;
+            else wide = true;
+          }
+        });
+        if (replaced && !wide && token.text && (oldFrom > 0 || oldTo < before.length)) {
+          const start = edits.mapPos(oldFrom, -1), end = edits.mapPos(oldTo, 1);
+          const mid = doc.slice(start, end);
+          if (mid.trim() && (was.quote || /^[\p{L}\p{M}\p{N}-]+$/u.test(mid))) {
+            const caret = start + Math.min(token.offset, mid.length - 1);
+            set(p, doc, was.quote ? { from: start, to: end } : { from: caret, to: caret });
+          }
+        }
+        if (wide && token.text) {
+          const t = key(token.text), prev = oldKey ?? (oldKey = key(before)), now = newKey ?? (newKey = key(doc));
+          if (prev !== now) {
+            const single = unique(prev, t);
+            const countChanged = !single && now.includes(t) && prev.split(t).length > now.split(t).length;
+            const wordAligned = wordBoundary(before, oldFrom) && wordBoundary(before, oldTo);
+            const original = key(was.left.slice(-48) + was.quote + was.right.slice(0, 48));
+            const duplicated = original && now.indexOf(original) !== now.lastIndexOf(original);
+            let match = locate(
+              was,
+              doc,
+              single && (t.length >= 10 || !!was.quote && !p.lost && !p.removed)
+            );
+            if (match && wordAligned && was.quote && (!wordBoundary(doc, match.from) || !wordBoundary(doc, match.to)))
+              match = void 0;
+            if (countChanged || duplicated || !single && !match && !unique(prev, original)) {
+              Object.assign(p, old, { lost: true });
+              delete p.removed;
+            } else if (match && (single || !p.lost) && !duplicated) {
+              moved = p.lost || p.from !== match.from;
+              set(p, doc, match);
+            } else if (!now.includes(t) || wordAligned && !match) {
+              const bounds = bracket(was, doc);
+              const tokens = wordDiff ?? (wordDiff = words(before, doc));
+              let replacement;
+              let crosses = false;
+              tokens?.iterChangedRanges((a, b, c, d) => {
+                if (a >= oldTo || b <= oldFrom) return;
+                if (a < oldFrom || b > oldTo) crosses = true;
+                if (a === oldFrom && b === oldTo && c < d && (a > 0 || b < before.length) && (!doc.slice(c, d).includes("\n") || token.text.includes("\n")) && doc.slice(c, d).trim()) {
+                  const at = c + Math.min(token.offset, d - c - 1);
+                  replacement = was.quote ? { from: c, to: d } : { from: at, to: at };
+                }
+              });
+              if (bounds && !p.removed) set(p, doc, bounds);
+              else if (replacement && wordAligned && !crosses) set(p, doc, replacement);
+              else if (wordAligned && (crosses || !p.lost && was.quote && (!wordBoundary(doc, p.from) || !wordBoundary(doc, p.to)))) {
+                Object.assign(p, old, { lost: true });
+                if (!p.removed) delete p.removed;
+              } else if (tokens && wordAligned && was.quote && !p.removed) {
+                const from = tokens.mapPos(oldFrom, 1), to = tokens.mapPos(oldTo, -1);
+                if (from < to && !crosses && doc.slice(from, to).length <= Math.max(24, token.text.length * 3) && (before.slice(Math.max(0, oldFrom - 12), oldFrom) === doc.slice(Math.max(0, from - 12), from) || before.slice(oldTo, oldTo + 12) === doc.slice(to, to + 12)) && token.text.match(/[\p{L}\p{N}]+/gu)?.some((w) => doc.slice(from, to).includes(w))) {
+                  set(p, doc, { from, to });
+                }
+              }
+            }
+          }
+        }
+        if (cut && token.text) {
+          const match = locate(was, doc, unique(before, token.text) && token.text.length >= 5);
+          if (match && unique(before, token.text) && unique(doc, token.text)) {
+            set(p, doc, match);
+            moved = true;
+          } else {
+            Object.assign(p, old, { lost: true, removed: true });
+          }
+        }
+      }
+      if (old.lost && old.stamp !== sig && !old.missing) {
+        if (old.ambiguous && old.to - old.from <= old.quote.length) {
+          Object.assign(p, old, { lost: true });
+        } else if (p.stamp !== sig) {
+          const evidence2 = trace.erased ?? trace.last;
+          const t = target(evidence2).text;
+          const added = before !== void 0 && !!t && !key(before).includes(key(t));
+          const reinserted = edits && old.removed && added && evidence2.unique && t.length >= 3;
+          const match = locate(evidence2, doc, !!reinserted);
+          if (match && (added || !old.removed || !t) && (!evidence2.quote || !added || wordBoundary(doc, match.from) && wordBoundary(doc, match.to))) {
+            set(p, doc, match);
+            moved = true;
+          }
+        }
+      }
+      if (p.lost) {
+        const removed = p.removed;
+        Object.assign(p, old, { lost: true });
+        if (removed) {
+          p.removed = true;
+          trace.erased ?? (trace.erased = trace.last);
+        } else delete p.removed;
+        const gap = old.boundary ?? old.from;
+        p.boundary = diff ? diff.mapPos(Math.min(gap, before.length), -1) : Math.min(gap, doc.length);
+      } else {
+        delete p.boundary;
+        delete p.removed;
+        if (old.lost) delete trace.erased;
+        this.remember(p, doc, moved);
+      }
+    }
+    this.docs[path] = doc;
+  }
+  // The caller must supply a complete, stable snapshot of the same manuscript.
+  isNew(p, before) {
+    const e = this.memory.anchors[p.id]?.erased;
+    const q = e && (e.quote.length >= 12 ? e.quote : e.block);
+    return !!q && !key(before).includes(key(q));
+  }
+  transfer(p, chapters, added) {
+    if (!p.lost || !p.removed || p.missing || p.title) return false;
+    const e = this.memory.anchors[p.id]?.erased;
+    const source = chapters.get(p.path);
+    if (!e || e.partial || source === void 0 || source !== this.docs[p.path]) return false;
+    const useQuote = e.quote.length >= 12 && e.unique;
+    const needle = key(useQuote ? e.quote : e.block ?? "");
+    if (needle.length < 12 || !/\p{L}/u.test(needle) || key(source).includes(needle)) return false;
+    let dest;
+    for (const [path, doc2] of chapters) {
+      const text = key(doc2);
+      if (!text.includes(needle)) continue;
+      if (dest || !unique(text, needle)) return false;
+      dest = path;
+    }
+    if (!dest || !added.has(dest)) return false;
+    const doc = chapters.get(dest);
+    const match = useQuote ? locate(e, doc, true) : inBlock(e, doc);
+    if (!match) return false;
+    set(p, doc, match, dest);
+    this.docs[dest] = doc;
+    this.remember(p, doc, true);
+    return true;
+  }
+};
+
+// layout.ts
+function bands(items, width, minimum, tolerance) {
+  const capacity = Math.max(1, Math.floor((width + 8) / (minimum + 8)));
+  const result = [];
+  for (let i = 0; i < items.length; ) {
+    const first = items[i];
+    let end = i + 1;
+    while (end < items.length && first.line !== null && first.line === items[end].line && Math.abs(first.y - items[end].y) <= tolerance)
+      end++;
+    const columns = Math.min(capacity, end - i);
+    while (i < end) {
+      const stop = Math.min(end, i + columns);
+      result.push({ items: items.slice(i, stop), columns });
+      i = stop;
+    }
+  }
+  return result;
+}
+
 // store.ts
+function record(c) {
+  const { text, base, problem, timer, editing, ...row } = c;
+  return structuredClone(row);
+}
 var Notebook = class {
   constructor(io, alert) {
     __publicField(this, "cards", []);
+    __publicField(this, "undo", []);
     __publicField(this, "pending", Promise.resolve());
     __publicField(this, "timer");
     __publicField(this, "io");
@@ -566,19 +1085,32 @@ var Notebook = class {
     this.io = io;
     this.alert = alert;
   }
-  async load(rows) {
+  async load(rows, undo = []) {
+    this.undo = structuredClone(undo);
+    rows = rows.filter((r) => {
+      const item = this.undo.find(
+        (d) => d.row.id ? d.row.id === r.id : d.row.path === r.path && d.row.created === r.created
+      );
+      if (!item) return true;
+      if (this.io.exists && !this.io.exists(r.path)) return false;
+      this.undo.splice(this.undo.indexOf(item), 1);
+      return true;
+    });
     this.cards = await Promise.all(
       rows.map(async (saved) => {
         const row = {
           ...saved,
           kind: saved.kind === "\u041F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F" ? "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" : saved.kind
         };
-        try {
-          const text = await this.io.read(row.path);
-          return { ...row, text, base: text };
-        } catch {
-          return { ...row, text: "", base: "", problem: "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" };
+        for (const ms of [0, 120, 400, 1200]) {
+          if (ms) await new Promise((r) => setTimeout(r, ms));
+          try {
+            const text = await this.io.read(row.path);
+            if (typeof text === "string") return { ...row, text, base: text };
+          } catch {
+          }
         }
+        return { ...row, text: "", base: "", problem: "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" };
       })
     );
   }
@@ -598,6 +1130,7 @@ var Notebook = class {
     for (let i = 2; this.io.exists?.(path) || this.cards.some((c) => c.path === path); i++)
       path = dir + "/" + title + " (" + i + ").md";
     const card = {
+      id: crypto.randomUUID(),
       kind,
       path,
       created,
@@ -622,9 +1155,14 @@ var Notebook = class {
   // Update identities synchronously, then serialize disk moves with pending edits.
   rename(old, next) {
     const moved = [];
+    for (const { row } of this.undo) {
+      row.home = renamed(row.home, old, next);
+      row.path = renamed(row.path, old, next);
+      for (const p of row.places) p.path = renamed(p.path, old, next);
+    }
     for (const c of this.cards) {
       c.path = renamed(c.path, old, next);
-      if (c.archived && old.includes("/")) continue;
+      if (c.archived && old.includes("/") && !under(c.home, old)) continue;
       if (under(c.home, old)) {
         c.home = renamed(c.home, old, next);
         moved.push(c);
@@ -638,35 +1176,46 @@ var Notebook = class {
     const moved = [];
     for (const c of this.cards) {
       if (under(c.path, path)) c.problem = "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D";
-      if (c.archived) continue;
-      if (!c.mirrored) {
-        for (const p of c.places) if (under(p.path, path)) p.lost = true;
-        continue;
-      }
-      const remaining = c.places.filter((p) => !under(p.path, path));
-      if (under(c.home, path)) {
-        if (remaining.length) c.home = remaining[0].path;
-        else {
-          c.archived = true;
-          for (const p of c.places) p.lost = true;
+      for (const p of c.places)
+        if (under(p.path, path)) {
+          p.lost = true;
+          p.missing = true;
         }
-        moved.push(c);
-      }
-      if (!c.archived) c.places = remaining;
+      if (c.archived || !c.mirrored || !under(c.home, path)) continue;
+      const next = c.places.find((p) => !p.missing);
+      if (next) c.home = next.path;
+      else c.archived = true;
+      moved.push(c);
     }
     if (moved.length) this.relocate(moved);
     else this.schedule();
+  }
+  reappeared(path) {
+    const moved = [];
+    for (const c of this.cards) {
+      const found = c.places.filter((p) => p.path === path && p.missing);
+      for (const p of found) {
+        delete p.missing;
+        if (p.title) p.lost = false;
+      }
+      if (c.archived && (found.length || c.home === path)) {
+        delete c.archived;
+        c.home = path;
+        moved.push(c);
+      }
+    }
+    if (moved.length) this.relocate(moved);
   }
   relocate(cards) {
     return this.enqueue(async () => {
       for (const c of cards) {
         if (!c.mirrored || !this.cards.includes(c)) continue;
-        const target = directory(c.home, c.folder, c.archived) + "/" + leaf(c.path);
-        if (target === c.path) continue;
-        if (c.base === null) c.path = target;
+        const target2 = directory(c.home, c.folder, c.archived) + "/" + leaf(c.path);
+        if (target2 === c.path) continue;
+        if (c.base === null) c.path = target2;
         else if (this.io.move) {
           try {
-            c.path = await this.io.move(c.path, target);
+            c.path = await this.io.move(c.path, target2);
           } catch {
             this.alert("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443. \u041F\u0440\u043E\u0432\u0435\u0440\u044C \u0444\u0430\u0439\u043B \xAB" + c.path + "\xBB.");
           }
@@ -681,17 +1230,8 @@ var Notebook = class {
     return job;
   }
   writeIndex() {
-    const rows = this.cards.filter((c) => c.base !== null).map(({ kind, path, created, places, home, folder, mirrored, archived }) => ({
-      kind,
-      path,
-      created,
-      places: places.map((p) => ({ ...p })),
-      home,
-      ...folder ? { folder } : {},
-      ...mirrored ? { mirrored } : {},
-      ...archived ? { archived } : {}
-    }));
-    return this.io.index(rows);
+    const rows = this.cards.filter((c) => c.base !== null).map(record);
+    return this.io.index(rows, structuredClone(this.undo));
   }
   schedule() {
     clearTimeout(this.timer);
@@ -729,17 +1269,56 @@ var Notebook = class {
       }
     });
   }
-  async remove(c) {
+  async remove(c, state = {}) {
     if (c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" || !this.cards.includes(c)) return;
     await this.save(c);
     await this.enqueue(async () => {
       if (!this.cards.includes(c)) return;
       if (c.problem || c.editing || c.base !== null && c.text !== c.base)
         throw Error("\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C \u0438\u043B\u0438 \u043D\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430. \u041F\u0440\u043E\u0432\u0435\u0440\u044C \u0435\u0451 \u043F\u0435\u0440\u0435\u0434 \u0443\u0434\u0430\u043B\u0435\u043D\u0438\u0435\u043C.");
-      if (c.base !== null) await this.io.trash(c.path, c.base);
-      this.cards = this.cards.filter((item) => item !== c);
+      const entry = { ...state, row: record(c), text: c.text, at: this.cards.indexOf(c) };
+      this.undo.push(entry);
+      try {
+        await this.writeIndex();
+        if (c.base !== null) await this.io.trash(c.path, c.base);
+      } catch (e) {
+        this.undo.pop();
+        await this.writeIndex();
+        throw e;
+      }
+      this.cards.splice(this.cards.indexOf(c), 1);
       await this.writeIndex();
     });
+  }
+  async restore() {
+    let restored;
+    await this.enqueue(async () => {
+      const entry = this.undo.at(-1);
+      if (!entry) return;
+      const { row, text, at } = entry;
+      if (this.cards.some(
+        (c) => c.path === row.path || row.id && row.id === c.id || c.places.some((p) => row.places.some((a) => a.id === p.id))
+      ))
+        throw Error("\u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u0438\u043B\u0438 \u0435\u0451 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430 \u0443\u0436\u0435 \u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u0435\u0442. \u041A\u043E\u043F\u0438\u044F \u043E\u0441\u0442\u0430\u043B\u0430\u0441\u044C \u0432 \u0436\u0443\u0440\u043D\u0430\u043B\u0435.");
+      if (this.io.exists?.(row.path)) {
+        if (await this.io.read(row.path) !== text)
+          throw Error(
+            "\u041F\u0443\u0442\u044C \u0437\u0430\u043D\u044F\u0442 \u0434\u0440\u0443\u0433\u0438\u043C \u0444\u0430\u0439\u043B\u043E\u043C. \u041E\u0441\u0432\u043E\u0431\u043E\u0434\u0438 \u0435\u0433\u043E \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435. \u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u043E\u0441\u0442\u0430\u043B\u0430\u0441\u044C \u0432 \u0436\u0443\u0440\u043D\u0430\u043B\u0435."
+          );
+      } else await this.io.create(row.path, text);
+      const card = { ...structuredClone(row), text, base: text };
+      this.cards.splice(at, 0, card);
+      this.undo.pop();
+      try {
+        await this.writeIndex();
+      } catch (e) {
+        this.undo.push(entry);
+        this.cards.splice(this.cards.indexOf(card), 1);
+        throw e;
+      }
+      restored = { card, state: entry };
+    });
+    return restored;
   }
   flush() {
     for (const c of this.cards.slice()) {
@@ -754,7 +1333,8 @@ var Notebook = class {
     return this.enqueue(async () => {
       try {
         const other = await this.io.read(c.path);
-        if (other === c.base) return;
+        if (typeof other !== "string") throw Error("\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D");
+        if (other === c.base && !c.problem) return;
         if ((c.editing || c.text !== c.base) && c.text !== other) {
           c.problem = "\u0424\u0430\u0439\u043B \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0432\u0440\u0443\u0447\u043D\u0443\u044E. \u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439 \u0432\u0432\u043E\u0434 \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u043E\u0439 \u0444\u0430\u0439\u043B\u0430.";
           return;
@@ -790,7 +1370,7 @@ function shortQuote(p) {
   const label = p.quote || wordRanges(context, p.left.length).map((r) => context.slice(r.from, r.to)).join(" ");
   return (label || p.right || p.left || "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430").slice(0, 60);
 }
-var redraw = import_state2.StateEffect.define();
+var redraw = import_state3.StateEffect.define();
 var cmOf = (v) => v.editor.cm;
 var norm = (s) => s.replace(/\r\n?/g, "\n");
 function action(parent2, label, icon, fn) {
@@ -798,7 +1378,28 @@ function action(parent2, label, icon, fn) {
     cls: "clickable-icon",
     attr: { "aria-label": label, title: label }
   });
-  (0, import_obsidian.setIcon)(b, icon);
+  if (icon === "relink") {
+    const svg = b.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [name, value] of Object.entries({
+      viewBox: "0 0 24 24",
+      width: "16",
+      height: "16",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.8",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true"
+    }))
+      svg.setAttribute(name, value);
+    const path = b.ownerDocument.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute(
+      "d",
+      "M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3"
+    );
+    svg.append(path);
+    b.append(svg);
+  } else (0, import_obsidian.setIcon)(b, icon);
   b.onclick = (e) => {
     e.stopPropagation();
     fn();
@@ -838,11 +1439,21 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "frame", 0);
     __publicField(this, "titleFocus");
     __publicField(this, "trackFocus", (e) => {
-      const target = e.target;
-      if (target.matches(".inline-title, .view-header-title")) this.titleFocus = target;
-      else if (target.closest(".cm-content")) this.titleFocus = void 0;
+      const target2 = e.target;
+      if (target2.matches(".inline-title, .view-header-title")) this.titleFocus = target2;
+      else if (target2.closest(".cm-content")) this.titleFocus = void 0;
     });
     __publicField(this, "sources", /* @__PURE__ */ new Map());
+    __publicField(this, "recovery", new Recovery());
+    __publicField(this, "ready");
+    __publicField(this, "stopped", false);
+    __publicField(this, "retry");
+    __publicField(this, "scan");
+    __publicField(this, "generation", 0);
+    __publicField(this, "additions", /* @__PURE__ */ new Map());
+    __publicField(this, "loaded", false);
+    __publicField(this, "removing", /* @__PURE__ */ new Set());
+    __publicField(this, "removals", Promise.resolve());
   }
   inTitle() {
     const container = this.view?.containerEl;
@@ -867,9 +1478,25 @@ var Margins = class extends import_obsidian.Plugin {
     if (!(f instanceof import_obsidian.TFile)) throw Error("\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D");
     return f;
   }
-  async onload() {
+  onload() {
+    this.app.workspace.onLayoutReady(() => {
+      if (this.stopped) return;
+      this.ready = this.start().catch((err) => {
+        new import_obsidian.Notice("\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u044B. " + String(err), 1e4);
+      });
+    });
+  }
+  async start() {
     const vault = this.app.vault, ws = this.app.workspace;
-    const data = await this.loadData();
+    const adapter = vault.adapter;
+    const disk = adapter && "getBasePath" in adapter && typeof adapter.getBasePath === "function" ? new Journal(
+      adapter.getBasePath(),
+      this.manifest.dir ?? vault.configDir + "/plugins/" + this.manifest.id
+    ) : void 0;
+    const snapshot = disk ? await disk.load() : void 0;
+    const data = snapshot?.index ?? await this.loadData() ?? { rows: [] };
+    if (snapshot) this.recovery = new Recovery(snapshot.memory);
+    if (this.stopped) return;
     this.width = data?.width ?? 320;
     const managed = new Set(data?.managed ?? []);
     const ensure = async (path) => {
@@ -937,14 +1564,23 @@ var Margins = class extends import_obsidian.Plugin {
           await vault.trash(file, false);
           await cleanup(path);
         },
-        index: (rows) => this.saveData({ rows, width: this.width, managed: [...managed] })
+        index: async (rows, undo) => {
+          const index = { ...data, rows };
+          if (this.width !== 320 || data.width !== void 0) index.width = this.width;
+          if (managed.size || data.managed !== void 0) index.managed = [...managed];
+          if (disk) await disk.save({ index, undo, memory: structuredClone(this.recovery.memory) });
+          else await this.saveData({ ...index, undo });
+        }
       },
       (message) => {
         new import_obsidian.Notice(message, 8e3);
         this.panel?.render();
       }
     );
-    await this.book.load(data?.rows ?? []);
+    await this.book.load(data?.rows ?? [], snapshot?.undo ?? data.undo ?? []);
+    if (this.stopped) return;
+    this.loaded = true;
+    this.retryUnavailable();
     const host = this;
     this.registerEditorExtension(
       import_view.ViewPlugin.fromClass(
@@ -959,7 +1595,7 @@ var Margins = class extends import_obsidian.Plugin {
               host.cursor(u.view, false);
             if (u.docChanged || u.selectionSet || u.viewportChanged || u.focusChanged || u.startState.field(import_obsidian.editorLivePreviewField, false) !== u.state.field(import_obsidian.editorLivePreviewField, false) || u.transactions.some((t) => t.effects.some((e) => e.is(redraw))))
               this.decorations = host.marks(u.view);
-            if (u.view === host.cm && (u.docChanged || u.geometryChanged || u.viewportChanged))
+            if (u.view === host.cm && (u.docChanged || u.selectionSet || u.geometryChanged || u.viewportChanged))
               host.panel?.layout();
           }
         },
@@ -978,15 +1614,31 @@ var Margins = class extends import_obsidian.Plugin {
       })
     );
     this.registerEvent(ws.on("layout-change", () => this.switchView()));
-    ws.onLayoutReady(() => this.switchView());
+    this.registerEvent(
+      vault.on("create", (f) => {
+        if (f instanceof import_obsidian.TFile) {
+          const c = this.book.cards.find((c2) => c2.path === f.path);
+          if (c?.problem === "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D")
+            void this.book.refresh(c).then(() => this.panel?.render());
+          else void this.checkClosed(f);
+        }
+      })
+    );
     this.registerEvent(
       vault.on("modify", (f) => {
         const c = this.book.cards.find((c2) => c2.path === f.path);
-        if (c) this.book.refresh(c).then(() => this.panel?.render());
+        if (c)
+          this.book.refresh(c).then(() => {
+            this.retryUnavailable();
+            this.panel?.render();
+          });
+        else if (f instanceof import_obsidian.TFile) void this.checkClosed(f);
       })
     );
     this.registerEvent(
       vault.on("rename", (f, old) => {
+        this.generation++;
+        this.recovery.rename(old, f.path);
         this.book.rename(old, f.path);
         if (this.view?.file?.path === renamed(this.path, old, f.path))
           this.path = this.view.file.path;
@@ -997,6 +1649,7 @@ var Margins = class extends import_obsidian.Plugin {
     );
     this.registerEvent(
       vault.on("delete", (f) => {
+        this.generation++;
         this.book.deleted(f.path);
         managed.delete(f.path);
         if (this.pending && under(this.path, f.path)) this.pending = void 0;
@@ -1025,6 +1678,106 @@ var Margins = class extends import_obsidian.Plugin {
     command("link", "\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u043E\u0439", () => this.link());
     command("cut", "\u0421\u043D\u044F\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438", () => this.spare(true));
     command("copy", "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438 \u043F\u0435\u0440\u0435\u0434 \u043F\u0440\u0430\u0432\u043A\u043E\u0439", () => this.spare(false));
+    this.addCommand({
+      id: "restore",
+      name: "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u0443\u044E \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443",
+      checkCallback: (checking) => {
+        if (!this.book.undo.length && !this.removing.size) return false;
+        if (!checking) void this.restore();
+        return true;
+      }
+    });
+    this.switchView();
+    const paths = new Set(this.book.cards.flatMap((c) => c.places.map((p) => p.path)));
+    for (const path of paths) {
+      if (this.stopped) return;
+      const f = vault.getAbstractFileByPath(path);
+      if (f instanceof import_obsidian.TFile && path !== this.path) await this.checkClosed(f);
+    }
+  }
+  retryUnavailable() {
+    clearTimeout(this.retry);
+    if (this.stopped || !this.book.cards.some((c) => c.problem === "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D")) return;
+    this.retry = window.setTimeout(async () => {
+      for (const c of this.book.cards)
+        if (!this.stopped && c.problem === "\u0424\u0430\u0439\u043B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D") await this.book.refresh(c);
+      this.panel?.render();
+      this.retryUnavailable();
+    }, 5e3);
+  }
+  live(path) {
+    for (const l of this.app.workspace.getLeavesOfType("markdown")) {
+      const v = l.view;
+      if (v instanceof import_obsidian.MarkdownView && v.file?.path === path && v.getMode() === "source")
+        return norm(v.editor.getValue());
+    }
+  }
+  async checkClosed(file) {
+    const path = file.path;
+    if (this.stopped || path === this.path || this.isRecord(path)) return;
+    const ps = this.book.cards.flatMap((c) => c.places.filter((p) => p.path === path));
+    if (!ps.length) return;
+    try {
+      const cached = this.recovery.docs[path];
+      const text = this.live(path) ?? norm(await this.app.vault.read(file));
+      if (this.stopped || path !== file.path || path === this.path || this.recovery.docs[path] !== cached)
+        return;
+      this.book.reappeared(path);
+      this.recovery.observe(path, ps, text);
+      this.track(path, cached, text);
+      this.book.schedule();
+      this.panel?.render();
+    } catch {
+    }
+  }
+  track(path, before, after) {
+    this.generation++;
+    if (before !== void 0 && before !== after) {
+      if (!this.additions.has(path)) this.additions.set(path, before);
+    }
+    clearTimeout(this.scan);
+    this.scan = window.setTimeout(() => void this.findMoves(this.generation), 550);
+  }
+  async findMoves(version) {
+    const changes = new Map(this.additions);
+    if (version !== this.generation) return;
+    const lost = this.book.cards.flatMap((c) => c.places).filter((p) => p.removed && p.lost && !p.missing);
+    if (!changes.size || !lost.length || !this.app.vault.getMarkdownFiles) {
+      this.additions.clear();
+      return;
+    }
+    const root = (p) => parent(p) ? p.split("/")[0] : "";
+    for (const dir of new Set(lost.map((p) => root(p.path)))) {
+      const docs = /* @__PURE__ */ new Map();
+      const candidates = lost.filter(
+        (p) => root(p.path) === dir && [...changes].some(([path, before]) => {
+          if (path === p.path || root(path) !== dir) return false;
+          const after = this.live(path) ?? this.recovery.docs[path];
+          return after !== void 0 && this.recovery.isNew(p, before) && !this.recovery.isNew(p, after);
+        })
+      );
+      if (!candidates.length) continue;
+      try {
+        for (const f of this.app.vault.getMarkdownFiles()) {
+          if (this.stopped || version !== this.generation) return;
+          if (root(f.path) !== dir || this.isRecord(f.path)) continue;
+          docs.set(f.path, this.live(f.path) ?? norm(await this.app.vault.read(f)));
+        }
+      } catch {
+        continue;
+      }
+      if (this.stopped || version !== this.generation) return;
+      for (const p of candidates) {
+        const added = /* @__PURE__ */ new Set();
+        for (const [path, before] of changes) if (this.recovery.isNew(p, before)) added.add(path);
+        if (this.recovery.transfer(p, docs, added)) {
+          this.book.schedule();
+          this.panel?.render();
+          this.syncSources(true);
+        }
+      }
+    }
+    if (this.generation === version) this.additions.clear();
   }
   isRecord(path) {
     return path.split("/")[0].endsWith(SUFFIX) || path.startsWith(ROOT + "/") || this.book.cards.some((c) => c.path === path);
@@ -1082,7 +1835,7 @@ var Margins = class extends import_obsidian.Plugin {
       const q = { ...p };
       if (!resolve(q, doc)) {
         box.createDiv({
-          text: (p.removed ? "\u041F\u0440\u0438\u0432\u044F\u0437\u0430\u043D\u043D\u044B\u0439 \u0442\u0435\u043A\u0441\u0442 \u0443\u0434\u0430\u043B\u0451\u043D" : "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430") + " \xB7 " + shortQuote(p)
+          text: (p.removed ? "\u0424\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0443\u0434\u0430\u043B\u0451\u043D, \u0441\u0432\u044F\u0437\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430" : "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430") + " \xB7 " + shortQuote(p)
         });
         return;
       }
@@ -1095,8 +1848,9 @@ var Margins = class extends import_obsidian.Plugin {
           text: (heading ? heading.heading + " \xB7 " : "") + "\u0421\u0442\u0440\u043E\u043A\u0430 " + (line + 1)
         });
       }
-      const n = mode === "source" ? 320 : mode === "preview" ? 450 : 42;
-      const limit = mode === "source" ? 240 : mode === "preview" ? Infinity : 90;
+      const columns = Math.max(18, Math.floor((box.clientWidth || this.width - 88) / 7.4));
+      const n = mode === "source" ? 320 : mode === "preview" ? 450 : Math.max(columns, Math.round((columns * 5 - (q.to - q.from)) / 2));
+      const limit = mode === "source" ? 240 : Infinity;
       const text = box.createDiv("mm-fragment");
       const start = q.from === 0 ? 0 : doc.lastIndexOf("\n", q.from - 1) + 1;
       const end = doc.indexOf("\n", q.from);
@@ -1191,10 +1945,14 @@ var Margins = class extends import_obsidian.Plugin {
   }
   resolvePlaces() {
     const doc = this.cm.state.doc.toString();
+    const active = this.cm.state.field(import_obsidian.editorInfoField, false)?.file?.path;
+    if (active && active !== this.path) return;
+    this.book.reappeared(this.path);
     const places = this.here();
     if (places.length) {
-      const sig = stamp(doc);
-      for (const p of places) resolve(p, doc, sig);
+      const was = this.recovery.docs[this.path];
+      this.recovery.observe(this.path, places, doc);
+      this.track(this.path, was, doc);
       this.book.schedule();
     }
   }
@@ -1209,14 +1967,15 @@ var Margins = class extends import_obsidian.Plugin {
       this.panel?.prompt();
     }
     const places = this.here().filter((p) => !p.title);
-    if (!places.length) return;
     const before = u.startState.doc.toString(), after = u.state.doc.toString();
     if (before === after) return;
     if (u.startState.field(import_obsidian.editorInfoField, false)?.file?.path !== this.path) {
       this.resolvePlaces();
       return;
     }
-    follow(places, before, after, u.changes);
+    this.track(this.path, before, after);
+    if (!places.length) return;
+    this.recovery.observe(this.path, places, after, before, u.changes);
     for (const [card, p] of this.highlights)
       if (p.lost) {
         const remaining = card.places.find((a) => !a.lost && a.path === this.path);
@@ -1294,9 +2053,9 @@ var Margins = class extends import_obsidian.Plugin {
       for (const p of card.places) {
         if (p.path !== this.path) continue;
         for (const r of spans(p, cm)) {
-          const key = r.from + ":" + r.to;
-          if (p === primary || !ranges.has(key))
-            ranges.set(key, (p === primary ? current : mark).range(r.from, r.to));
+          const key2 = r.from + ":" + r.to;
+          if (p === primary || !ranges.has(key2))
+            ranges.set(key2, (p === primary ? current : mark).range(r.from, r.to));
         }
       }
     }
@@ -1316,15 +2075,15 @@ var Margins = class extends import_obsidian.Plugin {
       pos = cm.posAtCoords({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) ?? cm.viewport.from;
       y = cm.coordsAtPos(pos)?.top;
     }
-    const target = y, doc = cm.state.doc, selection = cm.state.selection;
+    const target2 = y, doc = cm.state.doc, selection = cm.state.selection;
     return () => {
-      if (target == null) return;
+      if (target2 == null) return;
       let passes = 3;
       const adjust = () => {
         if (this.cm !== cm || cm.state.doc !== doc || !cm.state.selection.eq(selection) || !cm.dom.isConnected)
           return;
         const rect = cm.coordsAtPos(pos);
-        if (rect && Math.abs(rect.top - target) > 1) cm.scrollDOM.scrollTop += rect.top - target;
+        if (rect && Math.abs(rect.top - target2) > 1) cm.scrollDOM.scrollTop += rect.top - target2;
         if (--passes) requestAnimationFrame(adjust);
       };
       requestAnimationFrame(adjust);
@@ -1366,8 +2125,15 @@ var Margins = class extends import_obsidian.Plugin {
     this.panel?.active();
     this.repaint();
   }
-  add() {
-    const p = this.selection();
+  registerPlace(p) {
+    if (!p.title && this.cm) {
+      const doc = this.cm.state.doc.toString();
+      this.recovery.remember(p, doc);
+      this.recovery.docs[p.path] = doc;
+    }
+  }
+  add(p = this.selection()) {
+    this.registerPlace(p);
     this.book.flush();
     const c = this.book.add(p);
     this.kind = c.kind;
@@ -1382,6 +2148,7 @@ var Margins = class extends import_obsidian.Plugin {
     if (c.folder || c.archived) return new import_obsidian.Notice("\u0412\u044B\u0431\u0435\u0440\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u0433\u043B\u0430\u0432\u0435.");
     if (this.pending) return;
     const p = this.selection();
+    this.registerPlace(p);
     c.places.push(p);
     this.book.sync();
     this.syncSources(true);
@@ -1408,8 +2175,10 @@ var Margins = class extends import_obsidian.Plugin {
     if (old) {
       const index = card.places.indexOf(old);
       if (index < 0) return;
+      this.recovery.manual(old, candidate, this.cm.state.doc.toString());
       card.places[index] = candidate;
     } else card.places.push(candidate);
+    this.registerPlace(candidate);
     this.choose(card, candidate);
     void this.book.sync();
     this.syncSources(true);
@@ -1420,34 +2189,62 @@ var Margins = class extends import_obsidian.Plugin {
       if (this.selected === card) this.panel?.reveal(card);
     });
   }
-  confirmRemoval(c) {
-    if (!this.book.cards.includes(c) || c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") return;
-    const dialog = new import_obsidian.Modal(this.app);
-    dialog.titleEl.setText("\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443?");
-    const body = dialog.contentEl;
-    body.createEl("p", { text: c.text.slice(0, 120) + (c.text.length > 120 ? "\u2026" : "") });
-    body.createEl("p", {
-      text: "\u0424\u0430\u0439\u043B \u043F\u043E\u043F\u0430\u0434\u0451\u0442 \u0432 \u043A\u043E\u0440\u0437\u0438\u043D\u0443 \u041E\u0431\u0441\u0438\u0434\u0438\u0430\u043D\u0430. \u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0438\u0441\u0447\u0435\u0437\u043D\u0435\u0442 \u0438\u0437 \u0432\u0441\u0435\u0445 \u0433\u043B\u0430\u0432. \u041F\u0440\u0438\u0432\u044F\u0437\u043E\u043A \u043A \u0443\u0434\u0430\u043B\u0435\u043D\u0438\u044E \u2014 " + c.places.length + ". \u0422\u0435\u043A\u0441\u0442 \u0433\u043B\u0430\u0432 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0441\u044F."
-    });
-    const actions = body.createDiv("modal-button-container");
-    const cancel = actions.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0430" });
-    cancel.onclick = () => dialog.close();
-    const remove = actions.createEl("button", { cls: "mod-warning", text: "\u0412 \u043A\u043E\u0440\u0437\u0438\u043D\u0443" });
-    remove.onclick = async () => {
-      remove.disabled = true;
-      dialog.close();
+  removeCard(c) {
+    if (this.removing.has(c) || c.problem) return;
+    const row = this.panel?.rows.get(c);
+    const state = {
+      selected: this.selected === c,
+      origin: this.origin?.id,
+      open: this.placesOpen,
+      collapsed: row?.el.hasClass("mm-collapsed")
+    };
+    row?.input?.blur();
+    this.removing.add(c);
+    if (state.selected) this.choose();
+    this.panel?.render();
+    this.panel?.el.focus({ preventScroll: true });
+    this.removals = this.removals.then(async () => {
       try {
-        await this.book.remove(c);
+        await this.book.remove(c, state);
       } catch {
-      }
-      if (!this.book.cards.includes(c)) {
-        if (this.selected === c) this.choose();
+      } finally {
+        this.removing.delete(c);
         this.syncSources(true);
         this.panel?.render();
+        if (!this.book.cards.includes(c)) this.panel?.showUndo();
       }
-    };
-    dialog.open();
-    cancel.focus();
+    });
+  }
+  async restore() {
+    await this.removals;
+    try {
+      const result = await this.book.restore();
+      if (!result) return;
+      const { card, state } = result;
+      if (this.cm) this.resolvePlaces();
+      for (const p of card.places) {
+        if (p.path === this.path) continue;
+        const f = this.app.vault.getAbstractFileByPath(p.path);
+        if (f instanceof import_obsidian.TFile) await this.checkClosed(f);
+      }
+      this.panel?.render();
+      const row = this.panel?.rows.get(card);
+      if (row) {
+        if (card.folder) row.collapse(!!state.collapsed);
+        if (state.selected) {
+          this.choose(
+            card,
+            card.places.find((p) => p.id === state.origin)
+          );
+          this.placesOpen = !!state.open;
+          this.panel?.active();
+        }
+        this.panel?.reveal(card);
+      }
+      this.panel?.showUndo();
+      this.syncSources(true);
+    } catch {
+    }
   }
   updateHome(c) {
     if (c.places.some((p) => p.path === c.home)) return;
@@ -1502,6 +2299,7 @@ var Margins = class extends import_obsidian.Plugin {
     };
     const text = norm(raw) === doc.toString() ? raw.slice(rawOffset(from), rawOffset(to)) : doc.sliceString(from, to, raw.includes("\r\n") ? "\r\n" : "\n");
     const c = this.book.add(cut ? place(path, doc.toString(), from) : p, "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438", text);
+    this.registerPlace(c.places[0]);
     try {
       await this.book.save(c);
       if (c.problem || c.base !== text || await this.app.vault.read(this.file(c.path)) !== text)
@@ -1529,6 +2327,10 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   onunload() {
+    this.stopped = true;
+    clearTimeout(this.retry);
+    clearTimeout(this.scan);
+    if (!this.loaded) return;
     this.unwatch();
     this.detachTitle();
     for (const [view, { el }] of this.sources) {
@@ -1555,7 +2357,8 @@ var Panel = class {
     __publicField(this, "message");
     __publicField(this, "tabs", /* @__PURE__ */ new Map());
     __publicField(this, "rows", /* @__PURE__ */ new Map());
-    __publicField(this, "clear");
+    __publicField(this, "undo");
+    __publicField(this, "partPlus");
     __publicField(this, "raf", 0);
     __publicField(this, "observer");
     __publicField(this, "baseline", 0);
@@ -1588,16 +2391,45 @@ var Panel = class {
         host.book.schedule();
       };
     };
-    const bar = this.el.createDiv("mm-bar");
-    this.clear = action(bar, "\u0421\u043D\u044F\u0442\u044C \u0432\u044B\u0431\u043E\u0440", "circle-slash", () => host.choose());
-    this.plus = action(
-      bar,
-      "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443",
-      "plus",
-      () => this.folder ? this.addFolder() : host.add()
+    this.el.tabIndex = -1;
+    this.el.addEventListener(
+      "keydown",
+      (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== "KeyZ" && e.key.toLowerCase() !== "z")
+          return;
+        if (e.target.closest("input,textarea,[contenteditable=true],.cm-editor"))
+          return;
+        if (!host.book.undo.length && !host.removing.size) return;
+        e.stopPropagation();
+        e.preventDefault();
+        void host.restore();
+      },
+      true
     );
-    action(bar, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.toggle());
-    this.upper = this.el.createDiv("mm-upper");
+    this.el.addEventListener("click", (e) => {
+      if (!e.target.closest(
+        ".mm-card,button,.mm-place,.mm-prompt,.mm-undo,.mm-handle"
+      )) {
+        host.choose();
+        this.el.focus({ preventScroll: true });
+      }
+    });
+    let original;
+    this.plus = action(this.el, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "plus", () => {
+      const p = original;
+      original = void 0;
+      if (p && (p.path !== host.path || !p.title && p.stamp !== stamp(cm.state.doc.toString())))
+        return;
+      host.add(p);
+    });
+    this.plus.addClass("mm-floating");
+    this.plus.onpointercancel = () => {
+      original = void 0;
+    };
+    this.plus.onmousedown = (e) => {
+      original = host.selection();
+      e.preventDefault();
+    };
     const tabs = this.el.createDiv("mm-tabs");
     for (const k of Object.keys(tabsLabels)) {
       const b = tabs.createEl("button", { text: tabsLabels[k] });
@@ -1611,6 +2443,17 @@ var Panel = class {
       };
       this.tabs.set(k, b);
     }
+    action(tabs, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.toggle());
+    this.upper = this.el.createDiv("mm-upper");
+    this.partPlus = action(
+      this.el,
+      "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A\u043E \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438",
+      "plus",
+      () => this.addFolder()
+    );
+    this.partPlus.addClass("mm-part-plus");
+    this.undo = this.el.createDiv("mm-undo");
+    this.undo.hidden = true;
     this.message = this.el.createDiv("mm-prompt");
     this.list = this.el.createDiv("mm-list");
     this.stage = this.list.createDiv("mm-stage");
@@ -1625,9 +2468,6 @@ var Panel = class {
       },
       { passive: false }
     );
-    this.list.onclick = (e) => {
-      if (e.target === this.stage || e.target === this.list) host.choose();
-    };
     this.observer = new ResizeObserver(() => this.layout());
     this.observer.observe(this.list);
     this.observer.observe(cm.scrollDOM);
@@ -1636,6 +2476,20 @@ var Panel = class {
   get folder() {
     const dirs = folders(this.host.path);
     return this.host.kind === "\u0427\u0430\u0441\u0442\u044C" && dirs.length >= 2 ? parent(this.host.path) : "";
+  }
+  showUndo() {
+    this.undo.empty();
+    this.undo.hidden = !this.host.book.undo.length;
+    if (this.undo.hidden) return;
+    this.undo.createSpan({ text: "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430" });
+    const button = this.undo.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C" });
+    button.onclick = () => {
+      button.disabled = true;
+      this.el.focus({ preventScroll: true });
+      void this.host.restore().finally(() => {
+        button.disabled = false;
+      });
+    };
   }
   destroy() {
     this.cm.scrollDOM.removeEventListener("scroll", this.scroll);
@@ -1706,11 +2560,11 @@ var Panel = class {
   }
   render() {
     const h = this.host;
-    const cards = h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? h.book.inFolder(this.folder) : [] : h.book.here(h.path).filter((c) => c.kind === h.kind);
+    const cards = (h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? h.book.inFolder(this.folder) : [] : h.book.here(h.path).filter((c) => c.kind === h.kind)).filter((c) => !h.removing.has(c));
     this.list.toggleClass("mm-part", !!this.folder);
-    this.plus.hidden = h.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" || h.kind === "\u0427\u0430\u0441\u0442\u044C" && !this.folder;
-    this.plus.title = this.folder ? "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A\u043E \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438" : "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443";
-    this.plus.setAttribute("aria-label", this.plus.title);
+    this.el.toggleClass("mm-chapter", h.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438");
+    this.plus.hidden = h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
+    this.partPlus.hidden = !this.folder;
     for (const [k, b] of this.tabs) {
       b.toggleClass("is-active", h.kind === k);
       b.setAttribute("aria-pressed", String(h.kind === k));
@@ -1721,10 +2575,10 @@ var Panel = class {
         this.rows.delete(c);
       }
     this.stage.querySelector(".mm-empty")?.remove();
-    if (!cards.length)
+    if (!cards.length && h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438")
       this.stage.createDiv({
         cls: "mm-empty",
-        text: h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? "\u041D\u0430\u0436\u043C\u0438 \xAB+\xBB, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A\u043E \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438." : "\u0423 \u0433\u043B\u0430\u0432\u044B \u043D\u0435\u0442 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0447\u0430\u0441\u0442\u0438." : h.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" ? "\u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u0432 \u0442\u0435\u043A\u0441\u0442\u0435 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB+\xBB." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \u0434\u043B\u044F \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0435\u0439."
+        text: h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? "\u041D\u0430\u0436\u043C\u0438 \xAB+\xBB, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A\u043E \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438." : "\u0423 \u0433\u043B\u0430\u0432\u044B \u043D\u0435\u0442 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0447\u0430\u0441\u0442\u0438." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \u0434\u043B\u044F \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0435\u0439."
       });
     for (const c of cards) {
       let row = this.rows.get(c);
@@ -1745,7 +2599,6 @@ var Panel = class {
       r.el.toggleClass("mm-hit", h.highlights.has(c));
       r.heading();
     }
-    this.clear.hidden = !h.selected;
     this.prompt();
     this.related();
     this.layout();
@@ -1756,7 +2609,7 @@ var Panel = class {
     this.upper.hidden = !h.placesOpen || !c || c.places.length < 2 || !this.rows.has(c);
     if (this.upper.hidden || !c) return;
     const header = this.upper.createDiv("mm-heading");
-    header.createEl("strong", { text: "\u0414\u0440\u0443\u0433\u0438\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438" });
+    header.createEl("strong", { text: "\u0412\u0441\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438" });
     action(header, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C", "chevron-up", () => {
       h.placesOpen = false;
       h.preview = void 0;
@@ -1766,7 +2619,7 @@ var Panel = class {
       const item = this.upper.createDiv("mm-place");
       const a = item.createDiv("mm-place-text");
       const local = p.path === h.path;
-      item.toggleClass("mm-origin", h.highlights.get(c) === p);
+      item.toggleClass("mm-origin", this.primary(c) === p);
       a.onclick = () => {
         if (local) h.jump(c, p);
         else {
@@ -1779,7 +2632,7 @@ var Panel = class {
       if (!local) {
         action(tools, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0432 \u0440\u0435\u0434\u0430\u043A\u0442\u043E\u0440\u0435", "arrow-up-right", () => void h.openSource(c, p));
       } else if (!p.lost) {
-        action(tools, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "move", () => h.startMove(c, p));
+        action(tools, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", () => h.startMove(c, p));
       }
       action(tools, "\u0423\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u0443 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443", "unlink", () => h.unlink(c, p));
     }
@@ -1803,6 +2656,15 @@ var Panel = class {
     this.raf = requestAnimationFrame(() => {
       this.raf = 0;
       if (!this.el.isConnected) return;
+      if (this.host.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") {
+        const pos = this.cm.state.selection.main.head;
+        const rect = this.cm.coordsAtPos(pos);
+        const box = this.el.getBoundingClientRect();
+        const viewport = this.cm.scrollDOM.getBoundingClientRect();
+        const y = rect ? (rect.top + rect.bottom) / 2 : this.cm.documentTop + this.cm.lineBlockAt(pos).top + this.cm.defaultLineHeight / 2;
+        this.plus.hidden = y < Math.max(viewport.top, box.top) || y > Math.min(viewport.bottom, box.bottom);
+        this.plus.style.top = y - box.top + "px";
+      }
       if (this.folder) {
         this.stage.style.height = "";
         for (const row of this.rows.values()) row.el.removeAttribute("style");
@@ -1817,22 +2679,23 @@ var Panel = class {
         const p = this.primary(c);
         let y = Infinity;
         let line = null;
-        if (p && !p.lost && p.from <= cm.state.doc.length) {
+        const at = p?.lost ? p.boundary : p?.from;
+        if (p && at !== void 0 && at <= cm.state.doc.length) {
           if (p.title) {
             line = -1;
             const inline = cm.scrollDOM.querySelector(".inline-title");
             y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : 6 - cm.scrollDOM.scrollTop;
           } else {
-            line = cm.state.doc.lineAt(p.from).number;
-            const rect = cm.coordsAtPos(p.from);
-            y = rect ? rect.top - top : base + cm.lineBlockAt(p.from).top;
+            line = cm.state.doc.lineAt(at).number;
+            const rect = cm.coordsAtPos(at);
+            y = rect ? rect.top - top : base + cm.lineBlockAt(at).top;
           }
         }
         return {
           row,
           y,
           line,
-          at: line === null ? Infinity : p?.title ? -1 : p?.from ?? Infinity
+          at: line === null ? Infinity : p?.title ? -1 : at ?? Infinity
         };
       }).sort((a, b) => a.at - b.at);
       const rows = bands(
@@ -1880,7 +2743,6 @@ var Row = class {
     __publicField(this, "other");
     __publicField(this, "count");
     __publicField(this, "expand");
-    __publicField(this, "locate");
     __publicField(this, "input");
     __publicField(this, "component");
     __publicField(this, "last");
@@ -1909,12 +2771,13 @@ var Row = class {
         }
       });
     } else {
-      this.locate = action(head, "\u041A \u043C\u0435\u0441\u0442\u0443 \u0432 \u0442\u0435\u043A\u0441\u0442\u0435", "locate-fixed", () => {
+      this.title.onclick = (e) => {
+        e.stopPropagation();
         const p = panel.primary(c);
         if (p && !p.lost) h.jump(c, p);
-        else new import_obsidian.Notice("\u041D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C\xBB, \u0437\u0430\u0442\u0435\u043C \u0443\u043A\u0430\u0436\u0438 \u043C\u0435\u0441\u0442\u043E.");
-      });
-      this.other = action(head, "\u0414\u0440\u0443\u0433\u0438\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438", "list-tree", () => {
+        else h.choose(c, p);
+      };
+      this.other = action(head, "\u0412\u0441\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438", "list-tree", () => {
         if (c.places.length < 2) return;
         const open = h.selected !== c || !h.placesOpen;
         h.choose(c, panel.primary(c));
@@ -1922,21 +2785,20 @@ var Row = class {
         panel.related();
       });
       this.count = this.other.createSpan("mm-count");
-      this.rebind = action(head, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "move", () => h.startMove(c, panel.primary(c)));
+      this.rebind = action(head, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", () => h.startMove(c, panel.primary(c)));
     }
-    if (c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438")
-      action(head, "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "trash-2", () => h.confirmRemoval(c));
+    if (c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") action(head, "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "trash-2", () => h.removeCard(c));
     this.warning = this.el.createDiv("mm-warning");
     this.body = this.el.createDiv("mm-body");
     this.body.addEventListener(
       "click",
       (e) => {
         const a = e.target.closest("a.internal-link");
-        const target = a?.getAttribute("data-href");
-        if (target) {
+        const target2 = a?.getAttribute("data-href");
+        if (target2) {
           e.stopPropagation();
           e.preventDefault();
-          void h.app.workspace.openLinkText(target, c.path, e.ctrlKey || e.metaKey);
+          void h.app.workspace.openLinkText(target2, c.path, e.ctrlKey || e.metaKey);
         }
       },
       true
@@ -1975,7 +2837,6 @@ var Row = class {
       this.other.disabled = c.places.length < 2;
       this.count.setText(String(c.places.length));
     }
-    if (this.locate) this.locate.disabled = !p || p.lost;
     if (this.rebind) this.rebind.hidden = !!p?.lost || c.places.length > 1;
   }
   render() {
@@ -1986,13 +2847,9 @@ var Row = class {
     for (const [i, p] of local.entries()) {
       if (!p.lost) continue;
       const box = this.warning.createDiv();
-      const reason = p.removed ? "\u041F\u0440\u0438\u0432\u044F\u0437\u0430\u043D\u043D\u044B\u0439 \u0442\u0435\u043A\u0441\u0442 \u0443\u0434\u0430\u043B\u0451\u043D" : "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430";
+      const reason = p.removed ? "\u0424\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0443\u0434\u0430\u043B\u0451\u043D, \u0441\u0432\u044F\u0437\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430" : "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430";
       box.createDiv({ text: reason + " \xB7 " + (i + 1) + " \xB7 \xAB" + shortQuote(p) + "\xBB" });
-      const button = box.createEl("button", { text: "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C" });
-      button.onclick = (e) => {
-        e.stopPropagation();
-        h.startMove(c, p);
-      };
+      action(box, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", () => h.startMove(c, p));
     }
     if (c.problem) {
       this.warning.createDiv({ text: c.problem });
@@ -2009,6 +2866,10 @@ var Row = class {
       };
     }
     if (this.input || this.last === c.text) return;
+    if (c.problem && !c.text) {
+      this.body.empty();
+      return;
+    }
     this.last = c.text;
     this.component?.unload();
     this.body.empty();
@@ -2018,10 +2879,11 @@ var Row = class {
     }
     this.component = new import_obsidian.Component();
     this.component.load();
-    const target = this.body.createDiv("markdown-rendered");
-    void import_obsidian.MarkdownRenderer.render(h.app, c.text, target, c.path, this.component);
+    const target2 = this.body.createDiv("markdown-rendered");
+    void import_obsidian.MarkdownRenderer.render(h.app, c.text, target2, c.path, this.component);
   }
   edit(offset) {
+    if (this.c.problem) return;
     const { panel, c } = this, h = panel.host;
     if (h.selected !== c) h.choose(c, panel.primary(c));
     if (this.input) return;

@@ -3,6 +3,7 @@ import { type Place } from './anchors.ts'
 import { ROOT, directory, leaf, renamed, safeName, under } from './mirror.ts'
 export type Kind = 'Подклейки' | 'Запчасти'
 export interface RecordData {
+  id?: string
   path: string
   kind: Kind
   created: number
@@ -21,6 +22,19 @@ export interface Card extends RecordData {
   timer?: number
   editing?: boolean
 }
+export type Removed = {
+  row: RecordData
+  text: string
+  at: number
+  selected?: boolean
+  collapsed?: boolean
+  origin?: string
+  open?: boolean
+}
+function record(c: Card): RecordData {
+  const { text, base, problem, timer, editing, ...row } = c
+  return structuredClone(row)
+}
 export interface Storage {
   read(path: string): Promise<string>
   create(path: string, text: string): Promise<void>
@@ -28,11 +42,12 @@ export interface Storage {
   trash(path: string, base: string): Promise<void>
   move?(from: string, to: string): Promise<string>
   exists?(path: string): boolean
-  index(data: RecordData[]): Promise<void>
+  index(data: RecordData[], undo: Removed[]): Promise<void>
 }
 
 export class Notebook {
   cards: Card[] = []
+  undo: Removed[] = []
   pending = Promise.resolve()
   timer?: number
   io: Storage
@@ -41,19 +56,33 @@ export class Notebook {
     this.io = io
     this.alert = alert
   }
-  async load(rows: StoredRecord[]) {
+  async load(rows: StoredRecord[], undo: Removed[] = []) {
+    this.undo = structuredClone(undo)
+    // An interrupted removal can leave both the old row and the recovery record.
+    // If its file still exists the removal never committed.
+    rows = rows.filter((r) => {
+      const item = this.undo.find((d) =>
+        d.row.id ? d.row.id === r.id : d.row.path === r.path && d.row.created === r.created,
+      )
+      if (!item) return true
+      if (this.io.exists && !this.io.exists(r.path)) return false
+      this.undo.splice(this.undo.indexOf(item), 1)
+      return true
+    })
     this.cards = await Promise.all(
       rows.map(async (saved) => {
         const row: RecordData = {
           ...saved,
           kind: saved.kind === 'Примечания' ? 'Подклейки' : saved.kind,
         }
-        try {
-          const text = await this.io.read(row.path)
-          return { ...row, text, base: text }
-        } catch {
-          return { ...row, text: '', base: '', problem: 'Файл недоступен' }
+        for (const ms of [0, 120, 400, 1200]) {
+          if (ms) await new Promise((r) => setTimeout(r, ms))
+          try {
+            const text = await this.io.read(row.path)
+            if (typeof text === 'string') return { ...row, text, base: text }
+          } catch {}
         }
+        return { ...row, text: '', base: '', problem: 'Файл недоступен' }
       }),
     )
   }
@@ -73,6 +102,7 @@ export class Notebook {
     for (let i = 2; this.io.exists?.(path) || this.cards.some((c) => c.path === path); i++)
       path = dir + '/' + title + ' (' + i + ').md'
     const card: Card = {
+      id: crypto.randomUUID(),
       kind,
       path,
       created,
@@ -100,9 +130,14 @@ export class Notebook {
   // Update identities synchronously, then serialize disk moves with pending edits.
   rename(old: string, next: string) {
     const moved: Card[] = []
+    for (const { row } of this.undo) {
+      row.home = renamed(row.home, old, next)
+      row.path = renamed(row.path, old, next)
+      for (const p of row.places) p.path = renamed(p.path, old, next)
+    }
     for (const c of this.cards) {
       c.path = renamed(c.path, old, next)
-      if (c.archived && old.includes('/')) continue
+      if (c.archived && old.includes('/') && !under(c.home, old)) continue
       if (under(c.home, old)) {
         c.home = renamed(c.home, old, next)
         moved.push(c)
@@ -116,24 +151,35 @@ export class Notebook {
     const moved: Card[] = []
     for (const c of this.cards) {
       if (under(c.path, path)) c.problem = 'Файл недоступен'
-      if (c.archived) continue
-      if (!c.mirrored) {
-        for (const p of c.places) if (under(p.path, path)) p.lost = true
-        continue
-      }
-      const remaining = c.places.filter((p) => !under(p.path, path))
-      if (under(c.home, path)) {
-        if (remaining.length) c.home = remaining[0].path
-        else {
-          c.archived = true
-          for (const p of c.places) p.lost = true
+      for (const p of c.places)
+        if (under(p.path, path)) {
+          p.lost = true
+          p.missing = true
         }
-        moved.push(c)
-      }
-      if (!c.archived) c.places = remaining
+      if (c.archived || !c.mirrored || !under(c.home, path)) continue
+      const next = c.places.find((p) => !p.missing)
+      if (next) c.home = next.path
+      else c.archived = true
+      moved.push(c)
     }
     if (moved.length) this.relocate(moved)
     else this.schedule()
+  }
+  reappeared(path: string) {
+    const moved: Card[] = []
+    for (const c of this.cards) {
+      const found = c.places.filter((p) => p.path === path && p.missing)
+      for (const p of found) {
+        delete p.missing
+        if (p.title) p.lost = false
+      }
+      if (c.archived && (found.length || c.home === path)) {
+        delete c.archived
+        c.home = path
+        moved.push(c)
+      }
+    }
+    if (moved.length) this.relocate(moved)
   }
   relocate(cards: Card[]) {
     return this.enqueue(async () => {
@@ -159,19 +205,8 @@ export class Notebook {
     return job
   }
   writeIndex() {
-    const rows = this.cards
-      .filter((c) => c.base !== null)
-      .map(({ kind, path, created, places, home, folder, mirrored, archived }) => ({
-        kind,
-        path,
-        created,
-        places: places.map((p) => ({ ...p })),
-        home,
-        ...(folder ? { folder } : {}),
-        ...(mirrored ? { mirrored } : {}),
-        ...(archived ? { archived } : {}),
-      }))
-    return this.io.index(rows)
+    const rows = this.cards.filter((c) => c.base !== null).map(record)
+    return this.io.index(rows, structuredClone(this.undo))
   }
   schedule() {
     clearTimeout(this.timer)
@@ -217,7 +252,10 @@ export class Notebook {
       }
     })
   }
-  async remove(c: Card) {
+  async remove(
+    c: Card,
+    state: Partial<Pick<Removed, 'selected' | 'collapsed' | 'origin' | 'open'>> = {},
+  ) {
     if (c.kind !== 'Подклейки' || !this.cards.includes(c)) return
     // Finish pending autosaves before moving the only Markdown copy.
     await this.save(c)
@@ -225,10 +263,55 @@ export class Notebook {
       if (!this.cards.includes(c)) return
       if (c.problem || c.editing || (c.base !== null && c.text !== c.base))
         throw Error('Подклейка изменилась или не сохранена. Проверь её перед удалением.')
-      if (c.base !== null) await this.io.trash(c.path, c.base)
-      this.cards = this.cards.filter((item) => item !== c)
+      const entry: Removed = { ...state, row: record(c), text: c.text, at: this.cards.indexOf(c) }
+      this.undo.push(entry)
+      try {
+        // Persist the Markdown and the exact index entry BEFORE touching the file.
+        await this.writeIndex()
+        if (c.base !== null) await this.io.trash(c.path, c.base)
+      } catch (e) {
+        this.undo.pop()
+        await this.writeIndex()
+        throw e
+      }
+      this.cards.splice(this.cards.indexOf(c), 1)
       await this.writeIndex()
     })
+  }
+  async restore() {
+    let restored: { card: Card; state: Removed } | undefined
+    await this.enqueue(async () => {
+      const entry = this.undo.at(-1)
+      if (!entry) return
+      const { row, text, at } = entry
+      if (
+        this.cards.some(
+          (c) =>
+            c.path === row.path ||
+            (row.id && row.id === c.id) ||
+            c.places.some((p) => row.places.some((a) => a.id === p.id)),
+        )
+      )
+        throw Error('Карточка или её привязка уже существует. Копия осталась в журнале.')
+      if (this.io.exists?.(row.path)) {
+        if ((await this.io.read(row.path)) !== text)
+          throw Error(
+            'Путь занят другим файлом. Освободи его и повтори восстановление. Подклейка осталась в журнале.',
+          )
+      } else await this.io.create(row.path, text)
+      const card: Card = { ...structuredClone(row), text, base: text }
+      this.cards.splice(at, 0, card)
+      this.undo.pop()
+      try {
+        await this.writeIndex()
+      } catch (e) {
+        this.undo.push(entry)
+        this.cards.splice(this.cards.indexOf(card), 1)
+        throw e
+      }
+      restored = { card, state: entry }
+    })
+    return restored
   }
   flush() {
     for (const c of this.cards.slice()) {
@@ -243,7 +326,8 @@ export class Notebook {
     return this.enqueue(async () => {
       try {
         const other = await this.io.read(c.path)
-        if (other === c.base) return
+        if (typeof other !== 'string') throw Error('Файл недоступен')
+        if (other === c.base && !c.problem) return
         if ((c.editing || c.text !== c.base) && c.text !== other) {
           c.problem = 'Файл изменён вручную. Скопируй ввод перед загрузкой файла.'
           return

@@ -46,6 +46,8 @@ export interface Place {
   title?: true
   removed?: boolean
   ambiguous?: boolean
+  boundary?: number
+  missing?: true
 }
 
 // Positions are offsets in CodeMirror's LF-normalised document.
@@ -97,7 +99,7 @@ function capture(p: Place, doc: string, sig: string) {
 
 // Canonical punctuation is only a search key. Each boundary maps back to
 // a UTF-16 offset in the original document, including multi-character dashes.
-function typography(text: string) {
+export function typography(text: string) {
   const edges = [0]
   let key = ''
   const tokens = /--+|\.{3}|[ \t\u00a0\u202f\u2009]+|[\s\S]/g
@@ -145,7 +147,7 @@ export function resolve(p: Place, doc: string, sig = stamp(doc)) {
 
 // Keep real editor edits precise. Only expand replacement ranges, never
 // realign a single insertion or deletion against repeated neighbouring words.
-function changesInside(before: string, after: string, changes: ChangeSet) {
+export function changesInside(before: string, after: string, changes: ChangeSet) {
   const edits: { from: number; to: number; insert: string }[] = []
   changes.iterChangedRanges((a, b, c, d) => {
     const replacement = after.slice(c, d)
