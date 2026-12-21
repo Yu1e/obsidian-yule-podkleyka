@@ -1,0 +1,68 @@
+name: Publish yule-podkleyka 0.4.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.3.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'e15928ab9bcfe983b030e31291f372fa2343971b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e15928ab9bcfe983b030e31291f372fa2343971b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e15928ab9bcfe983b030e31291f372fa2343971b
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          e415499165e2a3c53b00e98c154cfbc9bcc8f070d82075a66d1aaefffbaab5c9  main.js
+          78ecdce1da6c35a67bfa37f374c2e5cf3fcb1f7e3a19a7820c572e14461c1c2a  manifest.json
+          245d22c51363ba9868f42c9b31e4b1b846a485c8070342bbfe747c28365da52a  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.3.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.3.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.3.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          При переключении глав плагин проверяет, какому файлу принадлежит редактор. Промежуточный пустой или чужой текст больше не принимается за правку главы. При совпадении полного снимка по stamp и цитаты в прежних координатах ошибочная отметка о потере связи снимается автоматически. Повторный перенос не нужен.
+
+          - Щелчок по тексту карточки выделяет её фиолетовой рамкой и подсвечивает связанные места.
+          - Размер текста меняется вместе с редактором. Цвета подклеек получают приоритет над темой.
+          - Панель запоминает ручное закрытие. Прокрутка до края списка больше не сдвигает главу.
+          - На вкладках видно количество карточек, запчастей и подклеек ко всей части.
+          - Исправлены ошибки при одновременной правке и сохранении или удалении карточки, а также при возврате главы на прежний путь.
+
+          Проверено на вымышленных главах в Obsidian 1.15.1 для Linux. Прошли все 67 автоматических тестов.
+
+          **Обновление.** Закрой Обс и замени в каталоге плагина только `main.js`, `manifest.json` и `styles.css`. Сохрани на месте `data.json` и каталог `recovery`.
+          NOTES
+      - name: Publish 0.4.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.3 main.js manifest.json styles.css yule-podkleyka-0.4.3.zip \
+            --target e15928ab9bcfe983b030e31291f372fa2343971b --title 'yule-podkleyka 0.4.3' --notes-file notes.md
