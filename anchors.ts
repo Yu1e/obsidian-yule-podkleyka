@@ -94,6 +94,7 @@ function capture(p: Place, doc: string, sig: string) {
   p.stamp = sig
   p.lost = false
   delete p.removed
+  delete p.boundary
   return p
 }
 
@@ -135,10 +136,25 @@ function restoreContext(
   return true
 }
 
+// Old indexes keep at most 96 UTF-16 units. Never accept a stamp alone.
+export function exact(p: Place, doc: string, sig: string) {
+  return (
+    p.stamp === sig &&
+    Number.isInteger(p.from) &&
+    Number.isInteger(p.to) &&
+    p.from >= 0 &&
+    p.from <= p.to &&
+    p.to <= doc.length &&
+    (p.quote === doc.slice(p.from, Math.min(p.to, p.from + 96)) ||
+      (p.quote.length > 96 && p.quote === doc.slice(p.from, p.to)))
+  )
+}
 export function resolve(p: Place, doc: string, sig = stamp(doc)) {
   if (p.title || p.stamp === sig) {
-    p.lost = false
+    p.lost = !p.title && !exact(p, doc, sig)
+    if (p.lost) return false
     delete p.removed
+    delete p.boundary
     return true
   }
   p.lost = true

@@ -221,6 +221,21 @@ export class Notebook {
     clearTimeout(c.timer)
     c.timer = window.setTimeout(() => this.save(c), 300)
   }
+  private creating = new Set<Card>()
+  discardEmpty(c: Card) {
+    if (
+      c.base !== null ||
+      c.problem ||
+      c.kind !== 'Подклейки' ||
+      c.text.trim() ||
+      this.creating.has(c) ||
+      !this.cards.includes(c)
+    )
+      return false
+    clearTimeout(c.timer)
+    this.cards.splice(this.cards.indexOf(c), 1)
+    return true
+  }
   save(c: Card) {
     clearTimeout(c.timer)
     return this.enqueue(async () => {
@@ -239,8 +254,13 @@ export class Notebook {
       if (text === c.base) return
       try {
         if (c.base === null) {
-          await this.io.create(c.path, text)
-          c.base = text
+          this.creating.add(c)
+          try {
+            await this.io.create(c.path, text)
+            c.base = text
+          } finally {
+            this.creating.delete(c)
+          }
           await this.writeIndex()
         } else {
           await this.io.update(c.path, c.base, text)
@@ -268,6 +288,8 @@ export class Notebook {
       try {
         // Persist the Markdown and the exact index entry BEFORE touching the file.
         await this.writeIndex()
+        if (c.editing || c.text !== entry.text || c.path !== entry.row.path || c.problem)
+          throw Error('Подклейка изменилась во время удаления. Файл сохранён.')
         if (c.base !== null) await this.io.trash(c.path, c.base)
       } catch (e) {
         this.undo.pop()
@@ -315,10 +337,7 @@ export class Notebook {
   }
   flush() {
     for (const c of this.cards.slice()) {
-      if (c.base === null && !c.text.trim() && c.kind === 'Подклейки' && !c.problem) {
-        clearTimeout(c.timer)
-        this.cards.splice(this.cards.indexOf(c), 1)
-      } else if (c.text !== c.base) this.save(c)
+      if (!this.discardEmpty(c) && c.text !== c.base) this.save(c)
     }
     return this.sync()
   }

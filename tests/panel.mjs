@@ -130,16 +130,18 @@ new Function('module', 'require', source)(mod, (key) =>
 const Margins = mod.exports.default
 const tick = (ms = 55) => new Promise((resolve) => setTimeout(resolve, ms))
 const A = 'Роман/Часть 1/01 A.md',
-  B = 'Роман/Часть 1/02 B.md'
+  B = 'Роман/Часть 1/02 B.md',
+  C = 'Роман/Часть 2/03 C.md'
 const docA = 'Утро и тихая река.\n\nЗдесь никого.\n\nОблака плывут.'
 const docB = 'Ветер за окном.'
+const docC = 'Яблоки на ветру.\nТихий сад.'
 const first = place(A, docA, 0, 4)
 const point = place(A, docA, 14)
 const third = place(B, docB, 0, 5)
-async function setup(t, rows, deferred = false) {
+async function setup(t, rows, deferred = false, settings = {}) {
   const plugin = new Margins()
   const files = new Map(rows.map((r) => [r.path, 'Заметка ' + r.path]))
-  plugin.saved = { rows: structuredClone(rows), width: 320, managed: [] }
+  plugin.saved = { rows: structuredClone(rows), width: 320, managed: [], ...settings }
   const views = []
   let current, ready
   const identities = new Map()
@@ -147,13 +149,16 @@ async function setup(t, rows, deferred = false) {
     if (files.has(p) && !identities.has(p)) identities.set(p, new TFile(p))
     return views.find((v) => v.file.path === p)?.file ?? (files.has(p) ? identities.get(p) : null)
   }
+  const events = {}
   const ws = {
     getActiveViewOfType: () => current,
     getLeavesOfType: () => views.map((v) => v.leaf),
     setActiveLeaf(l) {
       current = l.view
     },
-    on() {},
+    on(name, fn) {
+      events[name] = fn
+    },
     onLayoutReady(fn) {
       ready = fn
       if (!deferred) fn()
@@ -162,7 +167,9 @@ async function setup(t, rows, deferred = false) {
   plugin.app = {
     workspace: ws,
     vault: {
-      on() {},
+      on(name, fn) {
+        events[name] = fn
+      },
       getAbstractFileByPath: getFile,
       getMarkdownFiles: () => views.map((v) => v.file),
       createFolder: async () => {},
@@ -174,7 +181,7 @@ async function setup(t, rows, deferred = false) {
         files.delete(file.path)
       },
       process: async (f, fn) => files.set(f.path, fn(files.get(f.path))),
-      read: async (f) => files.get(f.path),
+      read: async (f) => files.get(f.path) ?? (f.path === A ? docA : f.path === B ? docB : docC),
     },
   }
   await plugin.onload()
@@ -187,6 +194,7 @@ async function setup(t, rows, deferred = false) {
   for (const [path, text] of [
     [A, docA],
     [B, docB],
+    [C, docC],
   ]) {
     const view = new MarkdownView()
     view.file = new TFile(path)
@@ -209,7 +217,7 @@ async function setup(t, rows, deferred = false) {
     plugin.switchView()
   }
   open(0)
-  plugin.toggle()
+  await tick(1)
   t.after(async () => {
     plugin.onunload()
     await plugin.book.pending
@@ -218,7 +226,7 @@ async function setup(t, rows, deferred = false) {
       v.containerEl.remove()
     }
   })
-  return { h: plugin, open, files, cm: plugin.cm }
+  return { h: plugin, open, files, cm: plugin.cm, views, events }
 }
 function row(name, places, home = A, extra = {}) {
   return {
@@ -250,7 +258,7 @@ test('A и B. Панель, контекст, переход, подсветка
   const get = () => h.panel.rows.get(card)
   assert.deepEqual(
     [...h.panel.tabs.values()].map((b) => b.textContent),
-    ['Подклейки главы', 'Запчасти', 'Подклейки всей части'],
+    ['Подклейки главы (2)', 'Запчасти (1)', 'Подклейки КО всей части (1)'],
   )
   assert.deepEqual([...h.panel.rows.keys()], [card, single])
   assert.ok(h.panel.rows.get(single).other.disabled)
@@ -325,6 +333,7 @@ test('Совпадающие цели курсора сохраняют явны
   assert.deepEqual([...h.highlights.keys()], [two, three])
   assert.equal(h.selected, one)
   open(1)
+  await tick(1)
   await at(h.cm, 7)
   commands.get('link').checkCallback(false)
   assert.equal(one.places[1].path, B)
@@ -403,12 +412,13 @@ test('Две карточки одного предложения. Перепр�
   await rebind(b, 15)
   assert.deepEqual(a.places[0], valid)
   const revised = docA.replace('Утро и тихая река.', '«Утро» — и тихая река.')
-  cm.dispatch({ changes: { from: 0, to: docA.length, insert: revised } })
+  cm.dispatch({ userEvent: 'input', changes: { from: 0, to: docA.length, insert: revised } })
   await tick()
   assert.equal(a.places[0].quote, 'тихая')
   assert.equal(a.places[0].from, revised.indexOf('тихая'))
   assert.equal(b.places[0].from, revised.indexOf('река') + 2)
   open(1)
+  await tick(1)
   open(0)
   await tick()
   for (const c of [a, b]) assert.ok(!c.places[0].lost && !c.places[0].removed)
@@ -515,7 +525,7 @@ test('Удаление без модального окна, Ctrl+Z только
 test('Полная длинная цитата и её контекст без обрезки', async (t) => {
   const { h, cm } = await setup(t, [])
   const text = 'Слева ' + 'длинное выделение '.repeat(15) + ' справа'
-  cm.dispatch({ changes: { from: 0, to: docA.length, insert: text } })
+  cm.dispatch({ userEvent: 'input', changes: { from: 0, to: docA.length, insert: text } })
   await at(cm, 6, text.length - 7)
   h.add()
   const card = h.selected
@@ -538,13 +548,193 @@ test('Вырезание и вставка в соседнюю главу чер
   const p = place(A, docA, 0, 18)
   const { h, cm, open } = await setup(t, [row('перенос', [p])])
   const c = h.book.cards[0]
-  cm.dispatch({ changes: { from: 0, to: 18 } })
+  cm.dispatch({ userEvent: 'delete.cut', changes: { from: 0, to: 18 } })
   assert.ok(c.places[0].lost)
   open(1)
-  h.cm.dispatch({ changes: { from: docB.length, insert: '\n' + docA.slice(0, 18) } })
+  await tick(1)
+  h.cm.dispatch({
+    userEvent: 'input',
+    changes: { from: docB.length, insert: '\n' + docA.slice(0, 18) },
+  })
   await tick(700)
   assert.equal(c.places[0].path, B)
   assert.equal(c.places[0].id, p.id)
   assert.equal(c.places[0].from, docB.length + 1)
   assert.ok(h.panel.rows.has(c))
+})
+
+test('35 ложных потерь, три главы, CRLF, повторное открытие и точный индекс', async (t) => {
+  const chapters = [
+    [A, docA],
+    [B, docB],
+    [C, docC],
+  ]
+  const rows = Array.from({ length: 45 }, (_, i) => {
+    const [path, text] = chapters[i % 3]
+    return row('Пример ' + i, [place(path, text, 1, i % 4 ? 6 : 1)], path, { id: 'card-' + i })
+  })
+  rows.push(row('Название', [titlePlace(A)]))
+  const damaged = structuredClone(rows)
+  for (const r of damaged.slice(0, 35)) Object.assign(r.places[0], { lost: true, boundary: 0 })
+  const { h, open, files, events } = await setup(t, damaged)
+  const initial = new Map(files)
+  const read = h.app.vault.read
+  h.app.vault.read = async (f) => (await read(f)).replaceAll('\n', '\r\n')
+  for (const i of [1, 2, 0, 2, 1, 0]) {
+    open(i)
+    events['file-open']()
+    await tick(5)
+    assert.equal(h.path, chapters[i][0])
+    assert.equal(h.panel.el.querySelectorAll('.mm-warning:not(:empty)').length, 0)
+    assert.equal(h.panel.rows.size, i === 0 ? 16 : 15)
+    assert.equal(h.recovery.docs[h.path], chapters[i][1])
+  }
+  await h.book.flush()
+  assert.deepEqual(h.saved.rows, rows)
+  assert.deepEqual(files, initial)
+})
+
+test('Один редактор при смене файла, чужое содержимое, пустота и позднее чтение', async (t) => {
+  const { h, views, events, cm } = await setup(t, [row('А', [first, third])])
+  const original = structuredClone(h.book.cards[0].places)
+  const swap = (insert) => cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert } })
+  const read = h.app.vault.read
+  let finish
+  h.app.vault.read = () =>
+    new Promise((resolve) => {
+      finish = resolve
+    })
+  swap('')
+  h.app.vault.read = read
+  const a = views[0].file
+  views[0].file = views[1].file
+  events['file-open']()
+  swap(docA)
+  await tick(60)
+  finish('')
+  await tick(5)
+  assert.equal(h.current(), false)
+  assert.equal(h.recovery.docs[A], docA)
+  assert.equal(h.recovery.docs[B], undefined)
+  assert.deepEqual(h.book.cards[0].places, original)
+  swap(docB)
+  await tick(5)
+  assert.equal(h.current(), true)
+  assert.equal(h.panel.rows.size, 1)
+  assert.equal(h.recovery.docs[B], docB)
+  views[0].file = a
+  events['active-leaf-change']()
+  swap('')
+  await tick(80)
+  swap(docA)
+  await tick(10)
+  assert.equal(h.current(), true)
+  assert.deepEqual(h.book.cards[0].places, original)
+  assert.equal(h.recovery.docs[A], docA)
+})
+
+test('Пустой или чужой редактор не подменяет текст в связанных местах', async (t) => {
+  const { h, views, cm } = await setup(t, [row('места', [first, third])])
+  const b = views[1].editor.cm
+  b.dispatch({ changes: { from: 0, to: docB.length } })
+  cm.dispatch({ changes: { from: 0, to: docA.length, insert: docC } })
+  h.panel.rows.get(h.book.cards[0]).other.click()
+  await tick(10)
+  assert.deepEqual(
+    [...h.panel.upper.querySelectorAll('mark')].map((m) => m.textContent),
+    ['Утро', 'Ветер'],
+  )
+  assert.equal(h.here()[0].lost, false)
+  assert.equal(h.recovery.docs[A], docA)
+  assert.equal(h.current(), false)
+})
+
+test('Отсутствующее и чужое поле редактора блокируют правку даже при одинаковом пути', async (t) => {
+  const { h, cm, views } = await setup(t, [row('защита', [first])])
+  for (const info of [
+    null,
+    views[1],
+    { file: new TFile(A) },
+    { file: views[0].file, editor: views[1].editor },
+  ]) {
+    cm.setState(
+      EditorState.create({
+        doc: docA,
+        extensions: [editorInfoField.init(() => info), h.extension],
+      }),
+    )
+    h.resolvePlaces()
+    cm.dispatch({ changes: { from: 0, to: docA.length }, userEvent: 'delete.selection' })
+    await tick(5)
+    assert.equal(h.current(), false)
+    assert.deepEqual(h.here(), [first])
+    assert.equal(h.recovery.docs[A], docA)
+  }
+})
+
+test('Реальное удаление главы до пустого документа, Undo и внешнее сохранение', async (t) => {
+  const { h, cm, events, views, files } = await setup(t, [row('текст', [first, titlePlace(A)])])
+  const [p, title] = h.here()
+  cm.dispatch({ changes: { from: 0, to: docA.length }, userEvent: 'delete.selection' })
+  assert.ok(p.removed && p.lost)
+  assert.equal(title.lost, false)
+  assert.equal(h.recovery.docs[A], '')
+  cm.dispatch({ changes: { from: 0, insert: docA }, userEvent: 'undo' })
+  assert.deepEqual(p, first)
+  cm.dispatch({ changes: { from: 0, to: docA.length } })
+  await tick(15)
+  assert.deepEqual(p, first)
+  files.set(A, '')
+  events.modify(views[0].file)
+  await tick(15)
+  assert.ok(p.removed && p.lost)
+  assert.equal(h.recovery.docs[A], '')
+  files.set(A, docA)
+  cm.dispatch({ changes: { from: 0, insert: docA } })
+  await tick(15)
+  assert.deepEqual(p, first)
+})
+
+test('Щелчок по абзацу, фокус поля и прокрутка до края сохраняют выбор и положение главы', async (t) => {
+  const { h, cm } = await setup(t, [row('абзац', [first])])
+  const card = h.book.cards[0],
+    r = h.panel.rows.get(card)
+  const paragraph = r.body.createEl('p', { text: 'вложенный абзац' })
+  paragraph.click()
+  await tick()
+  assert.equal(document.activeElement, r.input)
+  assert.ok(r.input)
+  assert.equal(h.selected, card)
+  assert.ok(r.el.hasClass('is-active'))
+  assert.deepEqual(marks(cm), ['Утро'])
+  h.highlights.clear()
+  r.input.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }))
+  assert.equal(h.highlights.get(card), card.places[0])
+  const list = h.panel.list
+  const top = cm.scrollDOM.scrollTop
+  const wheel = new window.WheelEvent('wheel', { deltaY: 120, cancelable: true, bubbles: true })
+  list.dispatchEvent(wheel)
+  assert.equal(wheel.defaultPrevented, false)
+  assert.equal(cm.scrollDOM.scrollTop, top)
+  list.scrollTop = 122
+  cm.scrollDOM.dispatchEvent(new Event('scroll'))
+  assert.equal(list.scrollTop, 122)
+})
+
+test('Ручное закрытие и повторное открытие панели сохраняются при перезапуске', async (t) => {
+  const { h, open } = await setup(t, [])
+  assert.ok(h.panel)
+  h.panel.el.querySelector('[title="Свернуть панель"]').click()
+  open(1)
+  await tick(5)
+  await h.book.flush()
+  assert.equal(h.panel, undefined)
+  assert.equal(h.saved.shown, false)
+  const { h: next } = await setup(t, [], false, h.saved)
+  assert.equal(next.panel, undefined)
+  commands.get('toggle').checkCallback(false)
+  await next.book.flush()
+  assert.ok(next.panel)
+  const { h: last } = await setup(t, [], false, next.saved)
+  assert.ok(last.panel)
 })

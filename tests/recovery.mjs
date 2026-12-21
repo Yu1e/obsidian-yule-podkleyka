@@ -384,3 +384,83 @@ test('Перезапуск после прерывания удаления до
     assert.deepEqual(book.cards[0].places, [p])
   }
 })
+
+test('Точный снимок важнее пустого журнала, неверная цитата не чинится по одному stamp', () => {
+  const doc = 'Утром ' + 'в поле летели искры. '.repeat(9)
+  const long = place(A, doc, 6, doc.length)
+  const bad = { ...place(A, doc, 0, 5), quote: 'Вечер', lost: true, boundary: 0 }
+  const out = { ...place(A, doc, 0), from: doc.length + 1, to: doc.length + 1, lost: true }
+  const r = new Recovery()
+  r.observe(A, [long], doc)
+  const old = structuredClone(long)
+  const trace = r.memory.anchors[long.id]
+  trace.history.push(structuredClone(trace.last))
+  const history = structuredClone(trace.history)
+  r.docs[A] = ''
+  Object.assign(long, { lost: true, boundary: 0 })
+  r.observe(A, [long, bad, out], doc)
+  assert.deepEqual(long, old)
+  assert.deepEqual(trace.history, history)
+  assert.ok(bad.lost && out.lost)
+  trace.last.quote = trace.last.quote.slice(0, -1) + '!'
+  Object.assign(long, { lost: true, boundary: 0 })
+  r.observe(A, [long], doc)
+  assert.equal(long.lost, true)
+})
+
+test('Очистка поля во время создания файла не оставляет его без строки индекса', async () => {
+  let finish, rows, file
+  const book = new Notebook(
+    {
+      create: async (_, text) => {
+        await new Promise((r) => {
+          finish = r
+        })
+        file = text
+      },
+      update: async (_, base, text) => {
+        assert.equal(base, file)
+        file = text
+      },
+      index: async (data) => {
+        rows = data
+      },
+    },
+    assert.fail,
+  )
+  const c = book.add(place(A, body, 3), 'Подклейки', 'Первая запись')
+  const first = book.save(c)
+  await Promise.resolve()
+  book.edit(c, '')
+  const flush = book.flush()
+  finish()
+  await Promise.all([first, flush])
+  assert.equal(file, '')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].id, c.id)
+  assert.equal(book.cards[0], c)
+})
+
+test('Изменение во время записи журнала останавливает отправку в корзину', async () => {
+  let trashed = false
+  const book = new Notebook(
+    {
+      create: async () => {},
+      index: async (_, undo) => {
+        if (undo.length) book.edit(c, 'Последний вариант')
+      },
+      update: async () => {},
+      trash: async () => {
+        trashed = true
+      },
+    },
+    () => {},
+  )
+  const c = book.add(place(A, body, 3), 'Подклейки', 'Первая запись')
+  await book.save(c)
+  await assert.rejects(book.remove(c), /изменилась/)
+  await book.flush()
+  assert.equal(trashed, false)
+  assert.equal(book.undo.length, 0)
+  assert.equal(book.cards[0].base, 'Последний вариант')
+})

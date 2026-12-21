@@ -6,6 +6,7 @@ import {
   stamp,
   follow,
   resolve,
+  exact,
   typography,
   changesInside,
   wordRanges,
@@ -261,9 +262,37 @@ export class Recovery {
   }
   observe(path: string, ps: Place[], doc: string, previous?: string, changes?: ChangeSet) {
     const before = previous ?? this.docs[path]
-    const points = ps.filter((p) => p.path === path && !p.title && !p.missing)
-    if (!points.length) return
+    const local = ps.filter((p) => p.path === path && !p.title && !p.missing)
+    if (!local.length) return
     const sig = stamp(doc)
+    // An old journal can contain a transient empty or unrelated chapter.
+    // Exact anchors need no diff against that snapshot, even after a restart.
+    const points = local.filter((p) => {
+      if (!p.id) p.id = crypto.randomUUID()
+      if (p.stamp !== sig) return true
+      const trace = this.memory.anchors[p.id]
+      const last = trace?.last
+      if (
+        !exact(p, doc, sig) ||
+        (last &&
+          !last.partial &&
+          last.stamp === sig &&
+          last.from === p.from &&
+          last.to === p.to &&
+          last.quote !== doc.slice(p.from, p.to))
+      ) {
+        p.lost = true
+        return false
+      }
+      resolve(p, doc, sig)
+      if (trace) delete trace.erased
+      this.remember(p, doc)
+      return false
+    })
+    if (!points.length) {
+      this.docs[path] = doc
+      return
+    }
     const prior = before === undefined ? '' : stamp(before)
     const changed = before !== undefined && before !== doc
     const edits = changed
@@ -276,11 +305,9 @@ export class Recovery {
     const diff = edits && bulk ? changesInside(before!, doc, edits) : edits
     let wordDiff: ChangeSet | undefined
     let oldKey: string | undefined, newKey: string | undefined
-    for (const p of points) if (!p.id) p.id = crypto.randomUUID()
     const saved = points.map((p) => ({ ...p }))
     for (const p of points) {
-      if (p.stamp === prior) this.remember(p, before)
-      else if (p.stamp === sig) this.remember(p, doc)
+      if (before !== undefined && exact(p, before, prior)) this.remember(p, before)
       else this.remember(p)
     }
     if (edits) follow(points, before!, doc, edits)
@@ -290,7 +317,7 @@ export class Recovery {
         trace = this.memory.anchors[p.id]
       const was = trace.last
       let moved = false
-      const direct = old.stamp === prior && !old.lost
+      const direct = before !== undefined && exact(old, before, prior) && !old.lost
       const token = target(was)
       if (edits && direct && !was.partial) {
         const oldFrom = old.from - token.offset,

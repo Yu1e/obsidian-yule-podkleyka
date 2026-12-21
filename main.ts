@@ -31,7 +31,7 @@ type Tab = Kind | 'Часть'
 const tabsLabels = {
   Подклейки: 'Подклейки главы',
   Запчасти: 'Запчасти',
-  Часть: 'Подклейки всей части',
+  Часть: 'Подклейки КО всей части',
 }
 const order = new Intl.Collator('ru', { numeric: true })
 function comparePlaces(a: Place, b: Place) {
@@ -59,7 +59,7 @@ function shortQuote(p: Place) {
   return (label || p.right || p.left || 'Подклейка').slice(0, 60)
 }
 const redraw = StateEffect.define<null>()
-const cmOf = (v: MarkdownView) => (v.editor as unknown as { cm: EditorView }).cm
+const cmOf = (v: MarkdownView) => (v.editor as unknown as { cm: EditorView })?.cm
 const norm = (s: string) => s.replace(/\r\n?/g, '\n')
 function action(parent: HTMLElement, label: string, icon: string, fn: () => void) {
   const b = parent.createEl('button', {
@@ -190,6 +190,7 @@ export default class Margins extends Plugin {
     const data: Index = snapshot?.index ?? (await this.loadData()) ?? { rows: [] }
     if (snapshot) this.recovery = new Recovery(snapshot.memory)
     if (this.stopped) return
+    this.shown = data.shown !== false
     this.width = data?.width ?? 320
     const managed = new Set<string>(data?.managed ?? [])
     const ensure = async (path: string) => {
@@ -273,6 +274,7 @@ export default class Margins extends Plugin {
         },
         index: async (rows, undo) => {
           const index = { ...data, rows }
+          if (!this.shown || data.shown !== undefined) index.shown = this.shown
           if (this.width !== 320 || data.width !== undefined) index.width = this.width
           if (managed.size || data.managed !== undefined) index.managed = [...managed]
           if (disk) await disk.save({ index, undo, memory: structuredClone(this.recovery.memory) })
@@ -322,17 +324,7 @@ export default class Margins extends Plugin {
       ),
     )
     this.registerEvent(ws.on('active-leaf-change', () => this.switchView()))
-    this.registerEvent(
-      ws.on('file-open', () => {
-        this.switchView()
-        // A new leaf can announce its path before CodeMirror loads its contents.
-        if (this.view && this.cm) {
-          this.resolvePlaces()
-          this.panel?.render()
-          this.repaint()
-        }
-      }),
-    )
+    this.registerEvent(ws.on('file-open', () => this.switchView()))
     this.registerEvent(ws.on('layout-change', () => this.switchView()))
     this.registerEvent(
       vault.on('create', (f) => {
@@ -352,7 +344,10 @@ export default class Margins extends Plugin {
             this.retryUnavailable()
             this.panel?.render()
           })
-        else if (f instanceof TFile) void this.checkClosed(f)
+        else if (f instanceof TFile) {
+          if (f.path === this.path) this.resolvePlaces()
+          else void this.checkClosed(f)
+        }
       }),
     )
     this.registerEvent(
@@ -384,10 +379,11 @@ export default class Margins extends Plugin {
         name,
         checkCallback: (checking) => {
           const v = ws.getActiveViewOfType(MarkdownView)
-          if (!v?.file || v.getMode() !== 'source' || this.isRecord(v.file.path)) return false
+          if (!v?.file || v.getMode() !== 'source' || !cmOf(v) || this.isRecord(v.file.path))
+            return false
           if (!checking) {
             this.attach(v)
-            fn()
+            if (id === 'toggle' || this.current()) fn()
           }
           return true
         },
@@ -426,32 +422,81 @@ export default class Margins extends Plugin {
       this.retryUnavailable()
     }, 5000)
   }
+  // editorInfoField may reference a mutable MarkdownView. Track the immutable
+  // document and file we actually verified, not the view's previous file getter.
+  private trusted = new WeakMap<EditorView, { file: TFile; doc: EditorView['state']['doc'] }>()
+  private reading = 0
+  private destination?: { card: Card; p: Place }
+  private retryDoc?: number
+  private owns(v: MarkdownView, cm: EditorView, file: TFile) {
+    const info = cm.state.field(editorInfoField, false)
+    return (
+      v.file === file &&
+      v.getMode() === 'source' &&
+      cmOf(v) === cm &&
+      info?.file === file &&
+      (!info.editor || info.editor === v.editor) &&
+      this.app.vault.getAbstractFileByPath(file.path) === file
+    )
+  }
+  private verified(v: MarkdownView, file: TFile) {
+    const cm = cmOf(v)
+    const known = this.trusted.get(cm)
+    return known?.file === file && known.doc === cm.state.doc && this.owns(v, cm, file)
+  }
+  current() {
+    const v = this.view
+    return !this.stopped && !!v?.file && v.file.path === this.path && this.verified(v, v.file)
+  }
   private live(path: string) {
+    if (path === this.path) return this.current() ? this.cm!.state.doc.toString() : undefined
     for (const l of this.app.workspace.getLeavesOfType('markdown')) {
       const v = l.view
-      if (v instanceof MarkdownView && v.file?.path === path && v.getMode() === 'source')
-        return norm(v.editor.getValue())
+      if (
+        v instanceof MarkdownView &&
+        v.file?.path === path &&
+        v.getMode() === 'source' &&
+        this.verified(v, v.file)
+      )
+        return cmOf(v).state.doc.toString()
     }
   }
+  private reads = new WeakMap<TFile, symbol>()
   private async checkClosed(file: TFile) {
     const path = file.path
     if (this.stopped || path === this.path || this.isRecord(path)) return
-    const ps = this.book.cards.flatMap((c) => c.places.filter((p) => p.path === path))
-    if (!ps.length) return
+    if (!this.book.cards.some((c) => c.places.some((p) => p.path === path))) return
+    const version = Symbol()
+    this.reads.set(file, version)
     try {
       const cached = this.recovery.docs[path]
-      const text = this.live(path) ?? norm(await this.app.vault.read(file))
+      const text = norm(await this.app.vault.read(file))
       if (
         this.stopped ||
+        version !== this.reads.get(file) ||
+        this.app.vault.getAbstractFileByPath(path) !== file ||
         path !== file.path ||
         path === this.path ||
         this.recovery.docs[path] !== cached
       )
         return
+      const ps = this.book.cards.flatMap((c) => c.places.filter((p) => p.path === path))
+      for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+        const view = leaf.view
+        if (
+          view instanceof MarkdownView &&
+          view.file === file &&
+          view.getMode() === 'source' &&
+          this.verified(view, file) &&
+          cmOf(view).state.doc.toString() !== text
+        )
+          this.trusted.delete(cmOf(view))
+      }
       this.book.reappeared(path)
       this.recovery.observe(path, ps, text)
       this.track(path, cached, text)
       this.book.schedule()
+      if (this.sources.size) this.syncSources(true)
       this.panel?.render()
     } catch {
       /* Keep the last known chapter intact on a transient read failure. */
@@ -578,17 +623,10 @@ export default class Margins extends Plugin {
         box.createEl('mark', { text: 'Название главы' })
         return
       }
-      const open = this.app.workspace
-        .getLeavesOfType('markdown')
-        .map((leaf) => leaf.view)
-        .find(
-          (v): v is MarkdownView =>
-            v instanceof MarkdownView && v.file === f && v.getMode() === 'source',
-        )
-      const doc = norm(open ? open.editor.getValue() : await this.app.vault.cachedRead(f))
+      const doc = this.live(p.path) ?? norm(await this.app.vault.read(f))
       if (!box.parentElement) return
       const q = { ...p }
-      if (!resolve(q, doc)) {
+      if ((doc === this.recovery.docs[p.path] && p.lost) || !resolve(q, doc)) {
         box.createDiv({
           text:
             (p.removed ? 'Фрагмент удалён, связь сохранена' : 'Нужна перепривязка') +
@@ -667,14 +705,8 @@ export default class Margins extends Plugin {
         return
       ws.setActiveLeaf(leaf, { focus: true })
       this.attach(leaf.view)
+      this.destination = { card, p }
       this.resolvePlaces()
-      this.panel?.reset()
-      this.kind = card.kind
-      this.choose(card, p)
-      this.show()
-      if (p.lost) new Notice('Место не найдено. Нажми «Перепривязать», затем укажи место.')
-      else this.jump(card, p)
-      this.panel?.reveal(card)
     } catch {
       new Notice('Не удалось открыть главу «' + p.path + '».')
     }
@@ -691,8 +723,19 @@ export default class Margins extends Plugin {
   }
   attach(v?: MarkdownView) {
     const path = v?.file?.path ?? ''
-    if (this.view === v && this.path === path && (!this.panel || this.panel.el.isConnected)) return
-    const old = this.cm
+    if (
+      this.view === v &&
+      this.path === path &&
+      (!this.panel || (this.panel.el.isConnected && this.panel.cm === this.cm))
+    ) {
+      if (v && this.cm && !this.current()) this.resolvePlaces()
+      return
+    }
+    this.reading++
+    this.destination = undefined
+    if (v?.file) this.reads.delete(v.file)
+    clearTimeout(this.retryDoc)
+    const old = this.panel?.cm ?? this.cm
     this.unwatch()
     this.highlights.clear()
     this.pending = undefined
@@ -704,8 +747,6 @@ export default class Margins extends Plugin {
     this.view = v
     v?.containerEl.addEventListener('focusin', this.trackFocus)
     this.path = path
-    this.cm?.contentDOM.addEventListener('pointerdown', this.pointerDown)
-    this.cm?.contentDOM.addEventListener('pointerup', this.pointerUp)
     this.preview = undefined
     if (this.selected && !this.book.cards.includes(this.selected)) this.selected = undefined
     this.origin = this.selected?.places
@@ -714,37 +755,113 @@ export default class Margins extends Plugin {
     if (old && old !== this.cm) this.repaint(old)
     if (!v) return
     this.resolvePlaces()
-    if (this.shown) this.show()
   }
   unwatch() {
     this.pointerStarted = false
-    this.cm?.contentDOM.removeEventListener('pointerdown', this.pointerDown)
-    this.cm?.contentDOM.removeEventListener('pointerup', this.pointerUp)
+    const cm = this.panel?.cm ?? this.cm
+    cm?.contentDOM.removeEventListener('pointerdown', this.pointerDown)
+    cm?.contentDOM.removeEventListener('pointerup', this.pointerUp)
   }
-  resolvePlaces() {
-    const doc = this.cm!.state.doc.toString()
-    const active = this.cm!.state.field(editorInfoField, false)?.file?.path
-    if (active && active !== this.path) return
-    this.book.reappeared(this.path)
-    const places = this.here()
-    if (places.length) {
-      const was = this.recovery.docs[this.path]
-      this.recovery.observe(this.path, places, doc)
-      this.track(this.path, was, doc)
-      this.book.schedule()
+  resolvePlaces(attempt = 0) {
+    const v = this.view,
+      cm = this.cm,
+      file = v?.file,
+      path = this.path
+    const version = ++this.reading
+    clearTimeout(this.retryDoc)
+    if (this.stopped || !v || !file || file.path !== path) return
+    const retry = () => {
+      if (version === this.reading && !this.stopped && attempt < 5)
+        this.retryDoc = window.setTimeout(() => this.resolvePlaces(attempt + 1), 40 * 2 ** attempt)
     }
+    if (!cm || !this.owns(v, cm, file)) return retry()
+    const doc = cm.state.doc
+    const text = doc.toString()
+    const accept = () => {
+      if (
+        this.stopped ||
+        version !== this.reading ||
+        this.view !== v ||
+        this.path !== path ||
+        file.path !== path ||
+        cm.state.doc !== doc ||
+        !this.owns(v, cm, file)
+      )
+        return retry()
+      cm.contentDOM.addEventListener('pointerdown', this.pointerDown)
+      cm.contentDOM.addEventListener('pointerup', this.pointerUp)
+      this.trusted.set(cm, { file, doc })
+      this.book.reappeared(path)
+      const places = this.here()
+      if (places.length) {
+        const was = this.recovery.docs[path]
+        this.recovery.observe(path, places, text)
+        this.track(path, was, text)
+        this.book.schedule()
+      }
+      const destination = this.destination
+      this.destination = undefined
+      if (
+        destination &&
+        destination.p.path === path &&
+        destination.card.places.includes(destination.p)
+      ) {
+        const { card, p } = destination
+        this.panel?.reset()
+        this.kind = card.kind
+        this.choose(card, p)
+        this.show()
+        if (p.lost) new Notice('Место не найдено. Нажми «Перепривязать», затем укажи место.')
+        else this.jump(card, p)
+        this.panel?.reveal(card)
+      } else if (this.shown && !this.panel) this.show()
+      else {
+        this.panel?.render()
+        this.repaint()
+      }
+    }
+    if (
+      this.current() &&
+      (this.recovery.docs[path] === undefined || this.recovery.docs[path] === text)
+    )
+      return accept()
+    // Never interpret a loading document (including an empty one) as an edit.
+    // Wait for the same immutable document to agree with the actual vault file.
+    void this.app.vault
+      .read(file)
+      .then((raw) => {
+        if (typeof raw === 'string' && norm(raw) === text) accept()
+        else retry()
+      })
+      .catch(retry)
   }
   here() {
     return this.book.here(this.path).flatMap((c) => c.places.filter((p) => p.path === this.path))
   }
   changed(u: ViewUpdate) {
-    if (
-      u.view !== this.cm ||
-      !this.path ||
-      this.view?.file?.path !== this.path ||
-      u.state.field(editorInfoField, false)?.file?.path !== this.path
+    if (this.stopped || u.view !== this.cm || !this.path) return
+    const file = this.view?.file,
+      known = this.trusted.get(u.view)
+    const edited = u.transactions.some(
+      (t) =>
+        t.docChanged &&
+        ['input', 'delete', 'undo', 'redo', 'move'].some((kind) => t.isUserEvent(kind)),
     )
+    if (
+      !file ||
+      file.path !== this.path ||
+      !this.owns(this.view!, u.view, file) ||
+      u.startState.field(editorInfoField, false)?.file !== file ||
+      known?.file !== file ||
+      known.doc !== u.startState.doc ||
+      !edited
+    ) {
+      this.resolvePlaces()
       return
+    }
+    this.reading++
+    clearTimeout(this.retryDoc)
+    this.trusted.set(u.view, { file, doc: u.state.doc })
     if (this.pending) {
       this.pending.candidate = undefined
       this.panel?.prompt()
@@ -754,11 +871,6 @@ export default class Margins extends Plugin {
     const before = u.startState.doc.toString(),
       after = u.state.doc.toString()
     if (before === after) return
-    // A view can be reused for a different file while its document is loading.
-    if (u.startState.field(editorInfoField, false)?.file?.path !== this.path) {
-      this.resolvePlaces()
-      return
-    }
     this.track(this.path, before, after)
     if (!places.length) return
     this.recovery.observe(this.path, places, after, before, u.changes)
@@ -775,13 +887,7 @@ export default class Margins extends Plugin {
     }
   }
   cursor(cm: EditorView, pointer: boolean) {
-    if (
-      !this.panel ||
-      this.navigating ||
-      this.cm !== cm ||
-      cm.state.field(editorInfoField, false)?.file?.path !== this.path
-    )
-      return
+    if (!this.panel || this.navigating || this.cm !== cm || !this.current()) return
     const { head, empty, from, to } = cm.state.selection.main
     if (this.pending) {
       if (pointer || !empty) {
@@ -843,12 +949,7 @@ export default class Margins extends Plugin {
       })
   }
   marks(cm: EditorView) {
-    if (
-      !this.panel ||
-      cm !== this.cm ||
-      !this.highlights.size ||
-      !(cm.state.field(editorLivePreviewField, false) ?? cm.dom.closest('.is-live-preview'))
-    )
+    if (!this.panel || cm !== this.cm || !this.highlights.size || !this.current())
       return Decoration.none
     const mark = Decoration.mark({ class: 'mm-highlight' })
     const current = Decoration.mark({ class: 'mm-highlight mm-current' })
@@ -904,7 +1005,10 @@ export default class Margins extends Plugin {
     }
   }
   show() {
-    this.shown = true
+    if (!this.shown) {
+      this.shown = true
+      this.book.schedule()
+    }
     if (!this.panel) {
       const restore = this.rememberViewport()
       this.panel = new Panel(this, this.view!, this.cm!)
@@ -921,6 +1025,7 @@ export default class Margins extends Plugin {
     const cm = this.cm!,
       restore = this.rememberViewport()
     this.shown = false
+    this.destination = undefined
     this.panel?.destroy()
     this.panel = undefined
     this.book.flush()
@@ -984,7 +1089,7 @@ export default class Margins extends Plugin {
   }
   confirmMove() {
     const state = this.pending
-    if (!state?.candidate || !this.cm) return
+    if (!state?.candidate || !this.cm || !this.current()) return
     const { card, old, candidate } = state
     if (
       candidate.path !== this.path ||
@@ -1083,7 +1188,14 @@ export default class Margins extends Plugin {
     this.panel?.render()
   }
   jump(c: Card, p: Place) {
-    if (p.lost || p.path !== this.path || !this.cm || p.to > this.cm.state.doc.length) return
+    if (
+      !this.current() ||
+      p.lost ||
+      p.path !== this.path ||
+      !this.cm ||
+      p.to > this.cm.state.doc.length
+    )
+      return
     this.choose(c, p)
     if (p.title) {
       this.cm!.scrollDOM.scrollTop = 0
@@ -1112,7 +1224,13 @@ export default class Margins extends Plugin {
       { from, to } = p
     if (from === to) return new Notice('Выдели фрагмент рукописи.')
     const raw = await this.app.vault.read(this.file(path)).catch(() => null)
-    if (raw === null || this.cm !== cm || this.path !== path || !doc.eq(cm.state.doc))
+    if (
+      !this.current() ||
+      raw === null ||
+      this.cm !== cm ||
+      this.path !== path ||
+      !doc.eq(cm.state.doc)
+    )
       return new Notice('Глава изменилась или недоступна. Повтори команду.')
     // When the saved chapter matches the editor, slice the original line endings, including mixed files.
     const rawOffset = (pos: number) => {
@@ -1141,6 +1259,7 @@ export default class Margins extends Plugin {
     }
     if (cut) {
       if (
+        !this.current() ||
         this.cm !== cm ||
         this.path !== path ||
         !cm.state.doc.eq(doc) ||
@@ -1153,7 +1272,7 @@ export default class Margins extends Plugin {
         userEvent: 'delete.selection',
       })
     }
-    if (this.path === path) {
+    if (this.current() && this.path === path) {
       this.kind = c.kind
       this.panel?.reset()
       this.choose(c, c.places[0])
@@ -1164,6 +1283,7 @@ export default class Margins extends Plugin {
   onunload() {
     this.stopped = true
     clearTimeout(this.retry)
+    clearTimeout(this.retryDoc)
     clearTimeout(this.scan)
     if (!this.loaded) return
     this.unwatch()
@@ -1247,9 +1367,13 @@ class Panel {
     )
     this.el.addEventListener('click', (e) => {
       if (
-        !(e.target as HTMLElement).closest(
-          '.mm-card,button,.mm-place,.mm-prompt,.mm-undo,.mm-handle',
-        )
+        !e
+          .composedPath()
+          .some(
+            (node) =>
+              node instanceof this.el.ownerDocument.defaultView!.Element &&
+              node.matches('.mm-card,button,.mm-place,.mm-prompt,.mm-undo,.mm-handle'),
+          )
       ) {
         host.choose()
         this.el.focus({ preventScroll: true })
@@ -1261,7 +1385,7 @@ class Panel {
       original = undefined
       if (p && (p.path !== host.path || (!p.title && p.stamp !== stamp(cm.state.doc.toString()))))
         return
-      host.add(p)
+      if (host.current() && host.panel === this) host.add(p)
     })
     this.plus.addClass('mm-floating')
     this.plus.onpointercancel = () => {
@@ -1295,21 +1419,6 @@ class Panel {
     this.message = this.el.createDiv('mm-prompt')
     this.list = this.el.createDiv('mm-list')
     this.stage = this.list.createDiv('mm-stage')
-    this.list.addEventListener(
-      'wheel',
-      (e) => {
-        if (this.folder || e.target instanceof HTMLTextAreaElement) return
-        if (
-          (e.deltaY < 0 && this.list.scrollTop <= 0) ||
-          (e.deltaY > 0 &&
-            this.list.scrollTop + this.list.clientHeight >= this.list.scrollHeight - 1)
-        ) {
-          e.preventDefault()
-          this.cm.scrollDOM.scrollTop += e.deltaY
-        }
-      },
-      { passive: false },
-    )
     this.observer = new ResizeObserver(() => this.layout())
     this.observer.observe(this.list)
     this.observer.observe(cm.scrollDOM)
@@ -1332,7 +1441,6 @@ class Panel {
   private baseline = 0
   scroll = () => {
     if (this.folder) return
-    this.list.scrollTop = this.baseline
     this.layout()
   }
   destroy() {
@@ -1416,22 +1524,28 @@ class Panel {
       return current
     return c.places
       .filter((p) => p.path === this.host.path)
-      .sort((a, b) => Number(a.lost) - Number(b.lost) || comparePlaces(a, b))[0]
+      .sort((a, b) => Number(!!a.lost) - Number(!!b.lost) || comparePlaces(a, b))[0]
   }
   render() {
     const h = this.host
-    const cards = (
-      h.kind === 'Часть'
-        ? this.folder
-          ? h.book.inFolder(this.folder)
-          : []
-        : h.book.here(h.path).filter((c) => c.kind === h.kind)
-    ).filter((c) => !h.removing.has(c))
+    const local = h.book.here(h.path).filter((c) => !h.removing.has(c))
+    const part =
+      folders(h.path).length >= 2
+        ? h.book.inFolder(parent(h.path)).filter((c) => !h.removing.has(c))
+        : []
+    const groups = {
+      Подклейки: local.filter((c) => c.kind === 'Подклейки'),
+      Запчасти: local.filter((c) => c.kind === 'Запчасти'),
+      Часть: part,
+    }
+    const cards = groups[h.kind]
     this.list.toggleClass('mm-part', !!this.folder)
     this.el.toggleClass('mm-chapter', h.kind === 'Подклейки')
     this.plus.hidden = h.kind !== 'Подклейки'
     this.partPlus.hidden = !this.folder
     for (const [k, b] of this.tabs) {
+      const label = tabsLabels[k] + ' (' + groups[k].length + ')'
+      if (b.textContent !== label) b.setText(label)
       b.toggleClass('is-active', h.kind === k)
       b.setAttribute('aria-pressed', String(h.kind === k))
     }
@@ -1688,6 +1802,10 @@ class Row {
       },
       true,
     )
+    this.el.addEventListener('focusin', (e) => {
+      if (e.target === this.input && (h.selected !== c || !h.highlights.has(c)))
+        h.choose(c, panel.primary(c))
+    })
     this.el.onclick = (e) => {
       if ((e.target as HTMLElement).closest('button')) return
       h.choose(c, panel.primary(c))
@@ -1776,7 +1894,7 @@ class Row {
     if (this.c.problem) return
     const { panel, c } = this,
       h = panel.host
-    if (h.selected !== c) h.choose(c, panel.primary(c))
+    if (h.selected !== c || !h.highlights.has(c)) h.choose(c, panel.primary(c))
     if (this.input) return
     if (c.folder) this.collapse(false)
     this.component?.unload()
@@ -1786,9 +1904,6 @@ class Row {
     const input = (this.input = this.body.createEl('textarea', {
       attr: { rows: '1', placeholder: 'Напиши подклейку…' },
     }))
-    input.onfocus = () => {
-      if (h.selected !== c) h.choose(c, panel.primary(c))
-    }
     input.value = c.text
     const size = () => {
       input.style.height = 'auto'
@@ -1806,8 +1921,7 @@ class Row {
       h.book.save(c)
       if (!c.text.trim() && c.base === null && !c.problem)
         queueMicrotask(() => {
-          if (!c.editing && c.base === null && !c.text.trim() && h.book.cards.includes(c)) {
-            h.book.cards.splice(h.book.cards.indexOf(c), 1)
+          if (!c.editing && h.book.discardEmpty(c)) {
             if (h.selected === c) h.choose()
             h.panel?.render()
           }

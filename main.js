@@ -293,6 +293,7 @@ function capture(p, doc, sig) {
   p.stamp = sig;
   p.lost = false;
   delete p.removed;
+  delete p.boundary;
   return p;
 }
 function typography(text) {
@@ -325,10 +326,15 @@ function restoreContext(p, doc, sig, normalized) {
   capture(p, doc, sig);
   return true;
 }
+function exact(p, doc, sig) {
+  return p.stamp === sig && Number.isInteger(p.from) && Number.isInteger(p.to) && p.from >= 0 && p.from <= p.to && p.to <= doc.length && (p.quote === doc.slice(p.from, Math.min(p.to, p.from + 96)) || p.quote.length > 96 && p.quote === doc.slice(p.from, p.to));
+}
 function resolve(p, doc, sig = stamp(doc)) {
   if (p.title || p.stamp === sig) {
-    p.lost = false;
+    p.lost = !p.title && !exact(p, doc, sig);
+    if (p.lost) return false;
     delete p.removed;
+    delete p.boundary;
     return true;
   }
   p.lost = true;
@@ -493,8 +499,8 @@ function follow(places, before, after, changes) {
       const sameLeft = left.length > 0 && typography(after.slice(Math.max(0, mappedFrom - 64), mappedFrom)).key.endsWith(left);
       const sameRight = right.length > 0 && typography(after.slice(mappedTo, mappedTo + 64)).key.startsWith(right);
       const sameWords = was.replace(/[^\p{L}\p{N}]+/gu, "") === now.replace(/[^\p{L}\p{N}]+/gu, "");
-      const exact = was.length > 0 && was === now;
-      if (!sameLeft && !sameRight && !exact && !(was && now && sameWords)) {
+      const exact2 = was.length > 0 && was === now;
+      if (!sameLeft && !sameRight && !exact2 && !(was && now && sameWords)) {
         p.lost = true;
         delete p.removed;
         continue;
@@ -724,6 +730,8 @@ var Journal = class {
     if (await localRead(this.file) !== this.disk)
       throw Error("\u0418\u043D\u0434\u0435\u043A\u0441 \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u0438\u0437\u0432\u043D\u0435. \u041F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438 \u043F\u043B\u0430\u0433\u0438\u043D \u043F\u0435\u0440\u0435\u0434 \u0437\u0430\u043F\u0438\u0441\u044C\u044E.");
     const refs = {};
+    for (const path of this.docs.keys())
+      if (!Object.hasOwn(state.memory.docs, path)) this.docs.delete(path);
     for (const [path, text] of Object.entries(state.memory.docs)) {
       const key2 = hash(text);
       if (this.docs.get(path) !== text) {
@@ -987,9 +995,27 @@ var Recovery = class {
   }
   observe(path, ps, doc, previous, changes) {
     const before = previous ?? this.docs[path];
-    const points = ps.filter((p) => p.path === path && !p.title && !p.missing);
-    if (!points.length) return;
+    const local = ps.filter((p) => p.path === path && !p.title && !p.missing);
+    if (!local.length) return;
     const sig = stamp(doc);
+    const points = local.filter((p) => {
+      if (!p.id) p.id = crypto.randomUUID();
+      if (p.stamp !== sig) return true;
+      const trace = this.memory.anchors[p.id];
+      const last = trace?.last;
+      if (!exact(p, doc, sig) || last && !last.partial && last.stamp === sig && last.from === p.from && last.to === p.to && last.quote !== doc.slice(p.from, p.to)) {
+        p.lost = true;
+        return false;
+      }
+      resolve(p, doc, sig);
+      if (trace) delete trace.erased;
+      this.remember(p, doc);
+      return false;
+    });
+    if (!points.length) {
+      this.docs[path] = doc;
+      return;
+    }
     const prior = before === void 0 ? "" : stamp(before);
     const changed = before !== void 0 && before !== doc;
     const edits = changed ? changes ?? import_state2.ChangeSet.of({ from: 0, to: before.length, insert: doc }, before.length) : void 0;
@@ -1000,11 +1026,9 @@ var Recovery = class {
     const diff = edits && bulk ? changesInside(before, doc, edits) : edits;
     let wordDiff;
     let oldKey, newKey;
-    for (const p of points) if (!p.id) p.id = crypto.randomUUID();
     const saved = points.map((p) => ({ ...p }));
     for (const p of points) {
-      if (p.stamp === prior) this.remember(p, before);
-      else if (p.stamp === sig) this.remember(p, doc);
+      if (before !== void 0 && exact(p, before, prior)) this.remember(p, before);
       else this.remember(p);
     }
     if (edits) follow(points, before, doc, edits);
@@ -1013,7 +1037,7 @@ var Recovery = class {
       const old = saved[i], trace = this.memory.anchors[p.id];
       const was = trace.last;
       let moved = false;
-      const direct = old.stamp === prior && !old.lost;
+      const direct = before !== void 0 && exact(old, before, prior) && !old.lost;
       const token = target(was);
       if (edits && direct && !was.partial) {
         const oldFrom = old.from - token.offset, oldTo = oldFrom + token.text.length;
@@ -1188,6 +1212,7 @@ var Notebook = class {
     __publicField(this, "timer");
     __publicField(this, "io");
     __publicField(this, "alert");
+    __publicField(this, "creating", /* @__PURE__ */ new Set());
     this.io = io;
     this.alert = alert;
   }
@@ -1352,6 +1377,13 @@ var Notebook = class {
     clearTimeout(c.timer);
     c.timer = window.setTimeout(() => this.save(c), 300);
   }
+  discardEmpty(c) {
+    if (c.base !== null || c.problem || c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" || c.text.trim() || this.creating.has(c) || !this.cards.includes(c))
+      return false;
+    clearTimeout(c.timer);
+    this.cards.splice(this.cards.indexOf(c), 1);
+    return true;
+  }
   save(c) {
     clearTimeout(c.timer);
     return this.enqueue(async () => {
@@ -1362,8 +1394,13 @@ var Notebook = class {
       if (text === c.base) return;
       try {
         if (c.base === null) {
-          await this.io.create(c.path, text);
-          c.base = text;
+          this.creating.add(c);
+          try {
+            await this.io.create(c.path, text);
+            c.base = text;
+          } finally {
+            this.creating.delete(c);
+          }
           await this.writeIndex();
         } else {
           await this.io.update(c.path, c.base, text);
@@ -1386,6 +1423,8 @@ var Notebook = class {
       this.undo.push(entry);
       try {
         await this.writeIndex();
+        if (c.editing || c.text !== entry.text || c.path !== entry.row.path || c.problem)
+          throw Error("\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C \u0432\u043E \u0432\u0440\u0435\u043C\u044F \u0443\u0434\u0430\u043B\u0435\u043D\u0438\u044F. \u0424\u0430\u0439\u043B \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D.");
         if (c.base !== null) await this.io.trash(c.path, c.base);
       } catch (e) {
         this.undo.pop();
@@ -1428,10 +1467,7 @@ var Notebook = class {
   }
   flush() {
     for (const c of this.cards.slice()) {
-      if (c.base === null && !c.text.trim() && c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" && !c.problem) {
-        clearTimeout(c.timer);
-        this.cards.splice(this.cards.indexOf(c), 1);
-      } else if (c.text !== c.base) this.save(c);
+      if (!this.discardEmpty(c) && c.text !== c.base) this.save(c);
     }
     return this.sync();
   }
@@ -1458,7 +1494,7 @@ var Notebook = class {
 var tabsLabels = {
   \u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438: "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \u0433\u043B\u0430\u0432\u044B",
   \u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438: "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438",
-  \u0427\u0430\u0441\u0442\u044C: "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438"
+  \u0427\u0430\u0441\u0442\u044C: "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \u041A\u041E \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438"
 };
 var order = new Intl.Collator("ru", { numeric: true });
 function comparePlaces(a, b) {
@@ -1477,7 +1513,7 @@ function shortQuote(p) {
   return (label || p.right || p.left || "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430").slice(0, 60);
 }
 var redraw = import_state3.StateEffect.define();
-var cmOf = (v) => v.editor.cm;
+var cmOf = (v) => v.editor?.cm;
 var norm = (s) => s.replace(/\r\n?/g, "\n");
 function action(parent2, label, icon, fn) {
   const b = parent2.createEl("button", {
@@ -1558,6 +1594,13 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "generation", 0);
     __publicField(this, "additions", /* @__PURE__ */ new Map());
     __publicField(this, "loaded", false);
+    // editorInfoField may reference a mutable MarkdownView. Track the immutable
+    // document and file we actually verified, not the view's previous file getter.
+    __publicField(this, "trusted", /* @__PURE__ */ new WeakMap());
+    __publicField(this, "reading", 0);
+    __publicField(this, "destination");
+    __publicField(this, "retryDoc");
+    __publicField(this, "reads", /* @__PURE__ */ new WeakMap());
     __publicField(this, "removing", /* @__PURE__ */ new Set());
     __publicField(this, "removals", Promise.resolve());
   }
@@ -1603,6 +1646,7 @@ var Margins = class extends import_obsidian.Plugin {
     const data = snapshot2?.index ?? await this.loadData() ?? { rows: [] };
     if (snapshot2) this.recovery = new Recovery(snapshot2.memory);
     if (this.stopped) return;
+    this.shown = data.shown !== false;
     this.width = data?.width ?? 320;
     const managed = new Set(data?.managed ?? []);
     const ensure = async (path) => {
@@ -1672,6 +1716,7 @@ var Margins = class extends import_obsidian.Plugin {
         },
         index: async (rows, undo) => {
           const index = { ...data, rows };
+          if (!this.shown || data.shown !== void 0) index.shown = this.shown;
           if (this.width !== 320 || data.width !== void 0) index.width = this.width;
           if (managed.size || data.managed !== void 0) index.managed = [...managed];
           if (disk) await disk.save({ index, undo, memory: structuredClone(this.recovery.memory) });
@@ -1709,16 +1754,7 @@ var Margins = class extends import_obsidian.Plugin {
       )
     );
     this.registerEvent(ws.on("active-leaf-change", () => this.switchView()));
-    this.registerEvent(
-      ws.on("file-open", () => {
-        this.switchView();
-        if (this.view && this.cm) {
-          this.resolvePlaces();
-          this.panel?.render();
-          this.repaint();
-        }
-      })
-    );
+    this.registerEvent(ws.on("file-open", () => this.switchView()));
     this.registerEvent(ws.on("layout-change", () => this.switchView()));
     this.registerEvent(
       vault.on("create", (f) => {
@@ -1738,7 +1774,10 @@ var Margins = class extends import_obsidian.Plugin {
             this.retryUnavailable();
             this.panel?.render();
           });
-        else if (f instanceof import_obsidian.TFile) void this.checkClosed(f);
+        else if (f instanceof import_obsidian.TFile) {
+          if (f.path === this.path) this.resolvePlaces();
+          else void this.checkClosed(f);
+        }
       })
     );
     this.registerEvent(
@@ -1770,10 +1809,11 @@ var Margins = class extends import_obsidian.Plugin {
         name,
         checkCallback: (checking) => {
           const v = ws.getActiveViewOfType(import_obsidian.MarkdownView);
-          if (!v?.file || v.getMode() !== "source" || this.isRecord(v.file.path)) return false;
+          if (!v?.file || v.getMode() !== "source" || !cmOf(v) || this.isRecord(v.file.path))
+            return false;
           if (!checking) {
             this.attach(v);
-            fn();
+            if (id === "toggle" || this.current()) fn();
           }
           return true;
         }
@@ -1811,27 +1851,49 @@ var Margins = class extends import_obsidian.Plugin {
       this.retryUnavailable();
     }, 5e3);
   }
+  owns(v, cm, file) {
+    const info = cm.state.field(import_obsidian.editorInfoField, false);
+    return v.file === file && v.getMode() === "source" && cmOf(v) === cm && info?.file === file && (!info.editor || info.editor === v.editor) && this.app.vault.getAbstractFileByPath(file.path) === file;
+  }
+  verified(v, file) {
+    const cm = cmOf(v);
+    const known = this.trusted.get(cm);
+    return known?.file === file && known.doc === cm.state.doc && this.owns(v, cm, file);
+  }
+  current() {
+    const v = this.view;
+    return !this.stopped && !!v?.file && v.file.path === this.path && this.verified(v, v.file);
+  }
   live(path) {
+    if (path === this.path) return this.current() ? this.cm.state.doc.toString() : void 0;
     for (const l of this.app.workspace.getLeavesOfType("markdown")) {
       const v = l.view;
-      if (v instanceof import_obsidian.MarkdownView && v.file?.path === path && v.getMode() === "source")
-        return norm(v.editor.getValue());
+      if (v instanceof import_obsidian.MarkdownView && v.file?.path === path && v.getMode() === "source" && this.verified(v, v.file))
+        return cmOf(v).state.doc.toString();
     }
   }
   async checkClosed(file) {
     const path = file.path;
     if (this.stopped || path === this.path || this.isRecord(path)) return;
-    const ps = this.book.cards.flatMap((c) => c.places.filter((p) => p.path === path));
-    if (!ps.length) return;
+    if (!this.book.cards.some((c) => c.places.some((p) => p.path === path))) return;
+    const version = /* @__PURE__ */ Symbol();
+    this.reads.set(file, version);
     try {
       const cached = this.recovery.docs[path];
-      const text = this.live(path) ?? norm(await this.app.vault.read(file));
-      if (this.stopped || path !== file.path || path === this.path || this.recovery.docs[path] !== cached)
+      const text = norm(await this.app.vault.read(file));
+      if (this.stopped || version !== this.reads.get(file) || this.app.vault.getAbstractFileByPath(path) !== file || path !== file.path || path === this.path || this.recovery.docs[path] !== cached)
         return;
+      const ps = this.book.cards.flatMap((c) => c.places.filter((p) => p.path === path));
+      for (const leaf2 of this.app.workspace.getLeavesOfType("markdown")) {
+        const view = leaf2.view;
+        if (view instanceof import_obsidian.MarkdownView && view.file === file && view.getMode() === "source" && this.verified(view, file) && cmOf(view).state.doc.toString() !== text)
+          this.trusted.delete(cmOf(view));
+      }
       this.book.reappeared(path);
       this.recovery.observe(path, ps, text);
       this.track(path, cached, text);
       this.book.schedule();
+      if (this.sources.size) this.syncSources(true);
       this.panel?.render();
     } catch {
     }
@@ -1933,13 +1995,10 @@ var Margins = class extends import_obsidian.Plugin {
         box.createEl("mark", { text: "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0433\u043B\u0430\u0432\u044B" });
         return;
       }
-      const open = this.app.workspace.getLeavesOfType("markdown").map((leaf2) => leaf2.view).find(
-        (v) => v instanceof import_obsidian.MarkdownView && v.file === f && v.getMode() === "source"
-      );
-      const doc = norm(open ? open.editor.getValue() : await this.app.vault.cachedRead(f));
+      const doc = this.live(p.path) ?? norm(await this.app.vault.read(f));
       if (!box.parentElement) return;
       const q = { ...p };
-      if (!resolve(q, doc)) {
+      if (doc === this.recovery.docs[p.path] && p.lost || !resolve(q, doc)) {
         box.createDiv({
           text: (p.removed ? "\u0424\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0443\u0434\u0430\u043B\u0451\u043D, \u0441\u0432\u044F\u0437\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430" : "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430") + " \xB7 " + shortQuote(p)
         });
@@ -1997,14 +2056,8 @@ var Margins = class extends import_obsidian.Plugin {
         return;
       ws.setActiveLeaf(leaf2, { focus: true });
       this.attach(leaf2.view);
+      this.destination = { card, p };
       this.resolvePlaces();
-      this.panel?.reset();
-      this.kind = card.kind;
-      this.choose(card, p);
-      this.show();
-      if (p.lost) new import_obsidian.Notice("\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E. \u041D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C\xBB, \u0437\u0430\u0442\u0435\u043C \u0443\u043A\u0430\u0436\u0438 \u043C\u0435\u0441\u0442\u043E.");
-      else this.jump(card, p);
-      this.panel?.reveal(card);
     } catch {
       new import_obsidian.Notice("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u0433\u043B\u0430\u0432\u0443 \xAB" + p.path + "\xBB.");
     }
@@ -2021,8 +2074,15 @@ var Margins = class extends import_obsidian.Plugin {
   }
   attach(v) {
     const path = v?.file?.path ?? "";
-    if (this.view === v && this.path === path && (!this.panel || this.panel.el.isConnected)) return;
-    const old = this.cm;
+    if (this.view === v && this.path === path && (!this.panel || this.panel.el.isConnected && this.panel.cm === this.cm)) {
+      if (v && this.cm && !this.current()) this.resolvePlaces();
+      return;
+    }
+    this.reading++;
+    this.destination = void 0;
+    if (v?.file) this.reads.delete(v.file);
+    clearTimeout(this.retryDoc);
+    const old = this.panel?.cm ?? this.cm;
     this.unwatch();
     this.highlights.clear();
     this.pending = void 0;
@@ -2034,40 +2094,85 @@ var Margins = class extends import_obsidian.Plugin {
     this.view = v;
     v?.containerEl.addEventListener("focusin", this.trackFocus);
     this.path = path;
-    this.cm?.contentDOM.addEventListener("pointerdown", this.pointerDown);
-    this.cm?.contentDOM.addEventListener("pointerup", this.pointerUp);
     this.preview = void 0;
     if (this.selected && !this.book.cards.includes(this.selected)) this.selected = void 0;
     this.origin = this.selected?.places.filter((p) => p.path === path && !p.lost).sort(comparePlaces)[0];
     if (old && old !== this.cm) this.repaint(old);
     if (!v) return;
     this.resolvePlaces();
-    if (this.shown) this.show();
   }
   unwatch() {
     this.pointerStarted = false;
-    this.cm?.contentDOM.removeEventListener("pointerdown", this.pointerDown);
-    this.cm?.contentDOM.removeEventListener("pointerup", this.pointerUp);
+    const cm = this.panel?.cm ?? this.cm;
+    cm?.contentDOM.removeEventListener("pointerdown", this.pointerDown);
+    cm?.contentDOM.removeEventListener("pointerup", this.pointerUp);
   }
-  resolvePlaces() {
-    const doc = this.cm.state.doc.toString();
-    const active = this.cm.state.field(import_obsidian.editorInfoField, false)?.file?.path;
-    if (active && active !== this.path) return;
-    this.book.reappeared(this.path);
-    const places = this.here();
-    if (places.length) {
-      const was = this.recovery.docs[this.path];
-      this.recovery.observe(this.path, places, doc);
-      this.track(this.path, was, doc);
-      this.book.schedule();
-    }
+  resolvePlaces(attempt = 0) {
+    const v = this.view, cm = this.cm, file = v?.file, path = this.path;
+    const version = ++this.reading;
+    clearTimeout(this.retryDoc);
+    if (this.stopped || !v || !file || file.path !== path) return;
+    const retry = () => {
+      if (version === this.reading && !this.stopped && attempt < 5)
+        this.retryDoc = window.setTimeout(() => this.resolvePlaces(attempt + 1), 40 * 2 ** attempt);
+    };
+    if (!cm || !this.owns(v, cm, file)) return retry();
+    const doc = cm.state.doc;
+    const text = doc.toString();
+    const accept = () => {
+      if (this.stopped || version !== this.reading || this.view !== v || this.path !== path || file.path !== path || cm.state.doc !== doc || !this.owns(v, cm, file))
+        return retry();
+      cm.contentDOM.addEventListener("pointerdown", this.pointerDown);
+      cm.contentDOM.addEventListener("pointerup", this.pointerUp);
+      this.trusted.set(cm, { file, doc });
+      this.book.reappeared(path);
+      const places = this.here();
+      if (places.length) {
+        const was = this.recovery.docs[path];
+        this.recovery.observe(path, places, text);
+        this.track(path, was, text);
+        this.book.schedule();
+      }
+      const destination = this.destination;
+      this.destination = void 0;
+      if (destination && destination.p.path === path && destination.card.places.includes(destination.p)) {
+        const { card, p } = destination;
+        this.panel?.reset();
+        this.kind = card.kind;
+        this.choose(card, p);
+        this.show();
+        if (p.lost) new import_obsidian.Notice("\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E. \u041D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C\xBB, \u0437\u0430\u0442\u0435\u043C \u0443\u043A\u0430\u0436\u0438 \u043C\u0435\u0441\u0442\u043E.");
+        else this.jump(card, p);
+        this.panel?.reveal(card);
+      } else if (this.shown && !this.panel) this.show();
+      else {
+        this.panel?.render();
+        this.repaint();
+      }
+    };
+    if (this.current() && (this.recovery.docs[path] === void 0 || this.recovery.docs[path] === text))
+      return accept();
+    void this.app.vault.read(file).then((raw) => {
+      if (typeof raw === "string" && norm(raw) === text) accept();
+      else retry();
+    }).catch(retry);
   }
   here() {
     return this.book.here(this.path).flatMap((c) => c.places.filter((p) => p.path === this.path));
   }
   changed(u) {
-    if (u.view !== this.cm || !this.path || this.view?.file?.path !== this.path || u.state.field(import_obsidian.editorInfoField, false)?.file?.path !== this.path)
+    if (this.stopped || u.view !== this.cm || !this.path) return;
+    const file = this.view?.file, known = this.trusted.get(u.view);
+    const edited = u.transactions.some(
+      (t) => t.docChanged && ["input", "delete", "undo", "redo", "move"].some((kind) => t.isUserEvent(kind))
+    );
+    if (!file || file.path !== this.path || !this.owns(this.view, u.view, file) || u.startState.field(import_obsidian.editorInfoField, false)?.file !== file || known?.file !== file || known.doc !== u.startState.doc || !edited) {
+      this.resolvePlaces();
       return;
+    }
+    this.reading++;
+    clearTimeout(this.retryDoc);
+    this.trusted.set(u.view, { file, doc: u.state.doc });
     if (this.pending) {
       this.pending.candidate = void 0;
       this.panel?.prompt();
@@ -2075,10 +2180,6 @@ var Margins = class extends import_obsidian.Plugin {
     const places = this.here().filter((p) => !p.title);
     const before = u.startState.doc.toString(), after = u.state.doc.toString();
     if (before === after) return;
-    if (u.startState.field(import_obsidian.editorInfoField, false)?.file?.path !== this.path) {
-      this.resolvePlaces();
-      return;
-    }
     this.track(this.path, before, after);
     if (!places.length) return;
     this.recovery.observe(this.path, places, after, before, u.changes);
@@ -2095,8 +2196,7 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   cursor(cm, pointer) {
-    if (!this.panel || this.navigating || this.cm !== cm || cm.state.field(import_obsidian.editorInfoField, false)?.file?.path !== this.path)
-      return;
+    if (!this.panel || this.navigating || this.cm !== cm || !this.current()) return;
     const { head, empty, from, to } = cm.state.selection.main;
     if (this.pending) {
       if (pointer || !empty) {
@@ -2150,7 +2250,7 @@ var Margins = class extends import_obsidian.Plugin {
       });
   }
   marks(cm) {
-    if (!this.panel || cm !== this.cm || !this.highlights.size || !(cm.state.field(import_obsidian.editorLivePreviewField, false) ?? cm.dom.closest(".is-live-preview")))
+    if (!this.panel || cm !== this.cm || !this.highlights.size || !this.current())
       return import_view.Decoration.none;
     const mark = import_view.Decoration.mark({ class: "mm-highlight" });
     const current = import_view.Decoration.mark({ class: "mm-highlight mm-current" });
@@ -2196,7 +2296,10 @@ var Margins = class extends import_obsidian.Plugin {
     };
   }
   show() {
-    this.shown = true;
+    if (!this.shown) {
+      this.shown = true;
+      this.book.schedule();
+    }
     if (!this.panel) {
       const restore = this.rememberViewport();
       this.panel = new Panel(this, this.view, this.cm);
@@ -2212,6 +2315,7 @@ var Margins = class extends import_obsidian.Plugin {
     }
     const cm = this.cm, restore = this.rememberViewport();
     this.shown = false;
+    this.destination = void 0;
     this.panel?.destroy();
     this.panel = void 0;
     this.book.flush();
@@ -2274,7 +2378,7 @@ var Margins = class extends import_obsidian.Plugin {
   }
   confirmMove() {
     const state = this.pending;
-    if (!state?.candidate || !this.cm) return;
+    if (!state?.candidate || !this.cm || !this.current()) return;
     const { card, old, candidate } = state;
     if (candidate.path !== this.path || !this.book.cards.includes(card) || candidate.stamp !== stamp(this.cm.state.doc.toString()))
       return;
@@ -2366,7 +2470,8 @@ var Margins = class extends import_obsidian.Plugin {
     this.panel?.render();
   }
   jump(c, p) {
-    if (p.lost || p.path !== this.path || !this.cm || p.to > this.cm.state.doc.length) return;
+    if (!this.current() || p.lost || p.path !== this.path || !this.cm || p.to > this.cm.state.doc.length)
+      return;
     this.choose(c, p);
     if (p.title) {
       this.cm.scrollDOM.scrollTop = 0;
@@ -2392,7 +2497,7 @@ var Margins = class extends import_obsidian.Plugin {
     const p = this.selection(), { from, to } = p;
     if (from === to) return new import_obsidian.Notice("\u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
     const raw = await this.app.vault.read(this.file(path)).catch(() => null);
-    if (raw === null || this.cm !== cm || this.path !== path || !doc.eq(cm.state.doc))
+    if (!this.current() || raw === null || this.cm !== cm || this.path !== path || !doc.eq(cm.state.doc))
       return new import_obsidian.Notice("\u0413\u043B\u0430\u0432\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C \u0438\u043B\u0438 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430. \u041F\u043E\u0432\u0442\u043E\u0440\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443.");
     const rawOffset = (pos) => {
       let offset = pos;
@@ -2416,7 +2521,7 @@ var Margins = class extends import_obsidian.Plugin {
       return;
     }
     if (cut) {
-      if (this.cm !== cm || this.path !== path || !cm.state.doc.eq(doc) || this.view?.file?.path !== path)
+      if (!this.current() || this.cm !== cm || this.path !== path || !cm.state.doc.eq(doc) || this.view?.file?.path !== path)
         return new import_obsidian.Notice("\u041A\u043E\u043F\u0438\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430. \u0413\u043B\u0430\u0432\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C, \u0442\u0435\u043A\u0441\u0442 \u043E\u0441\u0442\u0430\u0432\u043B\u0435\u043D \u043D\u0430 \u043C\u0435\u0441\u0442\u0435.");
       cm.dispatch({
         changes: { from, to },
@@ -2424,7 +2529,7 @@ var Margins = class extends import_obsidian.Plugin {
         userEvent: "delete.selection"
       });
     }
-    if (this.path === path) {
+    if (this.current() && this.path === path) {
       this.kind = c.kind;
       this.panel?.reset();
       this.choose(c, c.places[0]);
@@ -2435,6 +2540,7 @@ var Margins = class extends import_obsidian.Plugin {
   onunload() {
     this.stopped = true;
     clearTimeout(this.retry);
+    clearTimeout(this.retryDoc);
     clearTimeout(this.scan);
     if (!this.loaded) return;
     this.unwatch();
@@ -2470,7 +2576,6 @@ var Panel = class {
     __publicField(this, "baseline", 0);
     __publicField(this, "scroll", () => {
       if (this.folder) return;
-      this.list.scrollTop = this.baseline;
       this.layout();
     });
     this.host = host;
@@ -2513,8 +2618,8 @@ var Panel = class {
       true
     );
     this.el.addEventListener("click", (e) => {
-      if (!e.target.closest(
-        ".mm-card,button,.mm-place,.mm-prompt,.mm-undo,.mm-handle"
+      if (!e.composedPath().some(
+        (node) => node instanceof this.el.ownerDocument.defaultView.Element && node.matches(".mm-card,button,.mm-place,.mm-prompt,.mm-undo,.mm-handle")
       )) {
         host.choose();
         this.el.focus({ preventScroll: true });
@@ -2526,7 +2631,7 @@ var Panel = class {
       original = void 0;
       if (p && (p.path !== host.path || !p.title && p.stamp !== stamp(cm.state.doc.toString())))
         return;
-      host.add(p);
+      if (host.current() && host.panel === this) host.add(p);
     });
     this.plus.addClass("mm-floating");
     this.plus.onpointercancel = () => {
@@ -2563,17 +2668,6 @@ var Panel = class {
     this.message = this.el.createDiv("mm-prompt");
     this.list = this.el.createDiv("mm-list");
     this.stage = this.list.createDiv("mm-stage");
-    this.list.addEventListener(
-      "wheel",
-      (e) => {
-        if (this.folder || e.target instanceof HTMLTextAreaElement) return;
-        if (e.deltaY < 0 && this.list.scrollTop <= 0 || e.deltaY > 0 && this.list.scrollTop + this.list.clientHeight >= this.list.scrollHeight - 1) {
-          e.preventDefault();
-          this.cm.scrollDOM.scrollTop += e.deltaY;
-        }
-      },
-      { passive: false }
-    );
     this.observer = new ResizeObserver(() => this.layout());
     this.observer.observe(this.list);
     this.observer.observe(cm.scrollDOM);
@@ -2662,16 +2756,25 @@ var Panel = class {
     const current = this.host.highlights.get(c) ?? (this.host.selected === c ? this.host.origin : void 0);
     if (current && current.path === this.host.path && !current.lost && c.places.includes(current))
       return current;
-    return c.places.filter((p) => p.path === this.host.path).sort((a, b) => Number(a.lost) - Number(b.lost) || comparePlaces(a, b))[0];
+    return c.places.filter((p) => p.path === this.host.path).sort((a, b) => Number(!!a.lost) - Number(!!b.lost) || comparePlaces(a, b))[0];
   }
   render() {
     const h = this.host;
-    const cards = (h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? h.book.inFolder(this.folder) : [] : h.book.here(h.path).filter((c) => c.kind === h.kind)).filter((c) => !h.removing.has(c));
+    const local = h.book.here(h.path).filter((c) => !h.removing.has(c));
+    const part = folders(h.path).length >= 2 ? h.book.inFolder(parent(h.path)).filter((c) => !h.removing.has(c)) : [];
+    const groups = {
+      \u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438: local.filter((c) => c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438"),
+      \u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438: local.filter((c) => c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438"),
+      \u0427\u0430\u0441\u0442\u044C: part
+    };
+    const cards = groups[h.kind];
     this.list.toggleClass("mm-part", !!this.folder);
     this.el.toggleClass("mm-chapter", h.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438");
     this.plus.hidden = h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
     this.partPlus.hidden = !this.folder;
     for (const [k, b] of this.tabs) {
+      const label = tabsLabels[k] + " (" + groups[k].length + ")";
+      if (b.textContent !== label) b.setText(label);
       b.toggleClass("is-active", h.kind === k);
       b.setAttribute("aria-pressed", String(h.kind === k));
     }
@@ -2909,6 +3012,10 @@ var Row = class {
       },
       true
     );
+    this.el.addEventListener("focusin", (e) => {
+      if (e.target === this.input && (h.selected !== c || !h.highlights.has(c)))
+        h.choose(c, panel.primary(c));
+    });
     this.el.onclick = (e) => {
       if (e.target.closest("button")) return;
       h.choose(c, panel.primary(c));
@@ -2991,7 +3098,7 @@ var Row = class {
   edit(offset) {
     if (this.c.problem) return;
     const { panel, c } = this, h = panel.host;
-    if (h.selected !== c) h.choose(c, panel.primary(c));
+    if (h.selected !== c || !h.highlights.has(c)) h.choose(c, panel.primary(c));
     if (this.input) return;
     if (c.folder) this.collapse(false);
     this.component?.unload();
@@ -3001,9 +3108,6 @@ var Row = class {
     const input = this.input = this.body.createEl("textarea", {
       attr: { rows: "1", placeholder: "\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443\u2026" }
     });
-    input.onfocus = () => {
-      if (h.selected !== c) h.choose(c, panel.primary(c));
-    };
     input.value = c.text;
     const size = () => {
       input.style.height = "auto";
@@ -3021,8 +3125,7 @@ var Row = class {
       h.book.save(c);
       if (!c.text.trim() && c.base === null && !c.problem)
         queueMicrotask(() => {
-          if (!c.editing && c.base === null && !c.text.trim() && h.book.cards.includes(c)) {
-            h.book.cards.splice(h.book.cards.indexOf(c), 1);
+          if (!c.editing && h.book.discardEmpty(c)) {
             if (h.selected === c) h.choose();
             h.panel?.render();
           }

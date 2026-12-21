@@ -198,3 +198,21 @@ test('Ссылка на каталог другого хранилища бло�
   await assert.rejects(new Journal(root, plugin, profile).load(), /ссылок/)
   assert.deepEqual(await fs.readdir(other), [])
 })
+
+test('Возврат главы на прежний путь после ротации снимков сохраняет её текст в журнале', async (t) => {
+  const { root, profile } = await setup(t)
+  const j = new Journal(root, plugin, profile)
+  const state = await j.load()
+  const doc = 'Там, где растут ледяные цветы.'
+  state.memory.docs[A] = doc
+  await j.save(state)
+  delete state.memory.docs[A]
+  for (let i = 0; i < 4; i++) {
+    state.memory.docs[B] = 'Глава с часами ' + i
+    await j.save(state)
+  }
+  state.memory.docs[A] = doc
+  await j.save(state)
+  const fresh = await new Journal(root, plugin, profile).load()
+  assert.equal(fresh.memory.docs[A], doc)
+})

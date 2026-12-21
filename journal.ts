@@ -10,6 +10,7 @@ export interface Index {
   rows: RecordData[]
   recoveryId?: string
   width?: number
+  shown?: boolean
   managed?: string[]
   [key: string]: unknown
 }
@@ -220,6 +221,8 @@ export class Journal {
     if ((await localRead(this.file)) !== this.disk)
       throw Error('Индекс изменён извне. Перезагрузи плагин перед записью.')
     const refs: Record<string, string> = {}
+    for (const path of this.docs.keys())
+      if (!Object.hasOwn(state.memory.docs, path)) this.docs.delete(path)
     for (const [path, text] of Object.entries(state.memory.docs)) {
       const key = hash(text)
       if (this.docs.get(path) !== text) {
