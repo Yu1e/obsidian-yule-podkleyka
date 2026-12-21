@@ -1230,7 +1230,7 @@ var Notebook = class {
     const created = Date.now();
     const date = new Date(created).toISOString().replaceAll(":", "-").replace("T", " ").slice(0, 19);
     const folder = name !== void 0;
-    const dir = kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? ROOT + "/" + kind : directory(home, folder);
+    const dir = kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? "\u041C\u0430\u0442\u0435\u0440\u0438\u0430\u043B\u044B/" + kind : directory(home, folder);
     const title = safeName(name ?? "") || date + " " + crypto.randomUUID().slice(0, 8);
     let path = dir + "/" + title + ".md";
     for (let i = 2; this.io.exists?.(path) || this.cards.some((c) => c.path === path); i++)

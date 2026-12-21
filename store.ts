@@ -1,6 +1,6 @@
 import { type Place } from './anchors.ts'
 
-import { ROOT, directory, leaf, renamed, safeName, under } from './mirror.ts'
+import { directory, leaf, renamed, safeName, under } from './mirror.ts'
 export type Kind = 'Подклейки' | 'Запчасти'
 export interface RecordData {
   id?: string
@@ -96,7 +96,7 @@ export class Notebook {
     const created = Date.now()
     const date = new Date(created).toISOString().replaceAll(':', '-').replace('T', ' ').slice(0, 19)
     const folder = name !== undefined
-    const dir = kind === 'Запчасти' ? ROOT + '/' + kind : directory(home, folder)
+    const dir = kind === 'Запчасти' ? 'Материалы/' + kind : directory(home, folder)
     const title = safeName(name ?? '') || date + ' ' + crypto.randomUUID().slice(0, 8)
     let path = dir + '/' + title + '.md'
     for (let i = 2; this.io.exists?.(path) || this.cards.some((c) => c.path === path); i++)

@@ -106,3 +106,20 @@ test('Переименование романа не затрагивает со
   assert.equal(files.get('Письма. Подклейки/План.md'), 'Почта')
   assert.equal(files.get('Почта 2. Подклейки/План.md'), 'Почта 2')
 })
+
+test('Новые запчасти попадают в Материалы, старые открываются по прежнему пути', async () => {
+  const { book, files, rows } = fixture()
+  const path = 'Поля рукописи/Запчасти/001.md'
+  files.set(path, 'До обновления')
+  await book.load([{ kind: 'Запчасти', home: a, path, created: 1, places: [titlePlace(a)] }])
+  const card = book.add(titlePlace(a), 'Запчасти', 'После обновления')
+  await book.save(card)
+  assert.match(card.path, /^Материалы\/Запчасти\/[^/]+\.md$/)
+  assert.equal(files.get(card.path), 'После обновления')
+  assert.equal(files.get(path), 'До обновления')
+  await book.load(rows)
+  assert.deepEqual(book.here(a).map(c => [c.path, c.text]), [
+    [path, 'До обновления'],
+    [card.path, 'После обновления'],
+  ])
+})
