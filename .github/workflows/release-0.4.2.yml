@@ -1,0 +1,60 @@
+name: Publish yule-podkleyka 0.4.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.2.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '31b07aef3f58ab92fe3eab78f6ca788a84ad8fea'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 31b07aef3f58ab92fe3eab78f6ca788a84ad8fea
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 31b07aef3f58ab92fe3eab78f6ca788a84ad8fea
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          9c6406f7b70e2cfd82b655f58032bb96039ecffb90065a3a2623e5962e0bcde2  main.js
+          0b4316e16c973e5e1319b066703caf3496f0a7f4530306d2dfa356c5b475fdfe  manifest.json
+          103ece8a0a3809e74c084b5cd1f902800590ea9e33bfa29d9b91b49114b4bc26  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.2.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.2.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.2.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          Команды «Снять в запчасти» и «Сохранить в запчасти перед правкой» теперь сохраняют новые файлы в `Материалы/Запчасти/`.
+
+          Ранее сохранённые запчасти открываются по путям из индекса. При обновлении плагин не перемещает существующие файлы. Расположение остальных подклеек не изменилось.
+          NOTES
+      - name: Publish 0.4.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.2 main.js manifest.json styles.css yule-podkleyka-0.4.2.zip \
+            --target 31b07aef3f58ab92fe3eab78f6ca788a84ad8fea --title 'yule-podkleyka 0.4.2' --notes-file notes.md
