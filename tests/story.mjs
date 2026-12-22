@@ -184,7 +184,6 @@ test('Корзина получает последнюю правку и уда�
   await book.flush()
   book.edit(c, '002')
   await book.remove(c)
-  await book.remove(other)
   assert.equal(trash.get(c.path), '002')
   assert.equal(trash.size, 1)
   assert.equal(files.get(other.path), 'A001')
@@ -194,6 +193,14 @@ test('Корзина получает последнюю правку и уда�
     rows.map((r) => r.path),
     [other.path],
   )
+  await book.remove(other)
+  assert.equal(trash.get(other.path), 'A001')
+  assert.equal(book.cards.length, 0)
+  assert.equal(book.undo.at(-1).row.kind, 'Запчасти')
+  const result = await book.restore()
+  assert.equal(result.card.kind, 'Запчасти')
+  assert.deepEqual(result.card.places, other.places)
+  assert.equal(files.get(other.path), 'A001')
 })
 test('Если корзина недоступна, карточка и связи остаются', async () => {
   const book = new Notebook(

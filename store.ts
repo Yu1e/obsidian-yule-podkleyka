@@ -6,6 +6,7 @@ export interface RecordData {
   id?: string
   path: string
   kind: Kind
+  spareMode?: 'cut' | 'copy'
   created: number
   places: Place[]
   home: string
@@ -276,7 +277,7 @@ export class Notebook {
     c: Card,
     state: Partial<Pick<Removed, 'selected' | 'collapsed' | 'origin' | 'open'>> = {},
   ) {
-    if (c.kind !== 'Подклейки' || !this.cards.includes(c)) return
+    if (!this.cards.includes(c)) return
     // Finish pending autosaves before moving the only Markdown copy.
     await this.save(c)
     await this.enqueue(async () => {

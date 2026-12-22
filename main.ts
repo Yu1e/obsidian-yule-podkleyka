@@ -10,6 +10,7 @@ import {
   MarkdownRenderer,
   Component,
   setIcon,
+  setTooltip,
 } from 'obsidian'
 import {
   EditorView,
@@ -61,12 +62,8 @@ function shortQuote(p: Place) {
 const redraw = StateEffect.define<null>()
 const cmOf = (v: MarkdownView) => (v.editor as unknown as { cm: EditorView })?.cm
 const norm = (s: string) => s.replace(/\r\n?/g, '\n')
-function action(parent: HTMLElement, label: string, icon: string, fn: () => void) {
-  const b = parent.createEl('button', {
-    cls: 'clickable-icon',
-    attr: { 'aria-label': label, title: label },
-  })
-  if (icon === 'relink') {
+function drawIcon(b: HTMLElement, icon: string) {
+  if (icon === 'relink' || icon === 'extract') {
     const svg = b.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg')
     for (const [name, value] of Object.entries({
       viewBox: '0 0 24 24',
@@ -83,11 +80,20 @@ function action(parent: HTMLElement, label: string, icon: string, fn: () => void
     const path = b.ownerDocument.createElementNS(svg.namespaceURI, 'path')
     path.setAttribute(
       'd',
-      'M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3',
+      icon === 'extract'
+        ? 'M15 5V3H3v18h12v-2 M3 8h2m3 0h2m3 0h2 M3 16h2m3 0h2m3 0h2 M9 12h13m-4-4 4 4-4 4'
+        : 'M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3',
     )
     svg.append(path)
     b.append(svg)
   } else setIcon(b, icon)
+}
+function action(parent: HTMLElement, label: string, icon: string, fn: () => void) {
+  const b = parent.createEl('button', {
+    cls: 'clickable-icon',
+    attr: { 'aria-label': label, title: label },
+  })
+  drawIcon(b, icon)
   b.onclick = (e) => {
     e.stopPropagation()
     fn()
@@ -921,8 +927,13 @@ export default class Margins extends Plugin {
     this.preview = undefined
     const panel = this.panel
     queueMicrotask(() => {
-      if (panel !== this.panel) return
-      if (hits.size && ![...hits.keys()].some((c) => panel.rows.has(c))) {
+      if (panel !== this.panel || hits !== this.highlights) return
+      // Dragging a selection across an existing quote must not replace the tools.
+      if (
+        !(this.kind === 'Запчасти' && (!empty || this.pointerStarted)) &&
+        hits.size &&
+        ![...hits.keys()].some((c) => panel.rows.has(c))
+      ) {
         this.kind = Array.from(hits.keys()).some((c) => c.kind === 'Подклейки')
           ? 'Подклейки'
           : 'Запчасти'
@@ -1078,7 +1089,8 @@ export default class Margins extends Plugin {
   link() {
     const c = this.selected
     if (!c || !this.book.cards.includes(c)) return new Notice('Сначала выбери карточку.')
-    if (c.folder || c.archived) return new Notice('Выбери подклейку к главе.')
+    if (c.kind === 'Запчасти' || c.folder || c.archived)
+      return new Notice('Выбери подклейку к главе.')
     if (this.pending) return
     const p = this.selection()
     this.registerPlace(p)
@@ -1228,20 +1240,34 @@ export default class Margins extends Plugin {
       this.navigating = false
     }
   }
+  private savingSpare = false
   async spare(cut: boolean) {
+    if (this.savingSpare || !this.cm || !this.current()) return
+    if (this.inTitle()) return new Notice('Выдели фрагмент рукописи.')
+    this.savingSpare = true
+    try {
+      await this.captureSpare(cut)
+    } finally {
+      this.savingSpare = false
+    }
+  }
+  private async captureSpare(cut: boolean) {
     const cm = this.cm!,
       doc = cm.state.doc,
       path = this.path
-    const p = this.selection(),
-      { from, to } = p
+    const { kind, panel } = this
+    const selection = cm.state.selection
+    const { from, to } = selection.main
     if (from === to) return new Notice('Выдели фрагмент рукописи.')
+    const p = place(path, doc.toString(), from, to)
     const raw = await this.app.vault.read(this.file(path)).catch(() => null)
     if (
       !this.current() ||
       raw === null ||
       this.cm !== cm ||
       this.path !== path ||
-      !doc.eq(cm.state.doc)
+      !doc.eq(cm.state.doc) ||
+      !selection.eq(cm.state.selection)
     )
       return new Notice('Глава изменилась или недоступна. Повтори команду.')
     // When the saved chapter matches the editor, slice the original line endings, including mixed files.
@@ -1259,6 +1285,8 @@ export default class Margins extends Plugin {
         ? raw.slice(rawOffset(from), rawOffset(to))
         : doc.sliceString(from, to, raw.includes('\r\n') ? '\r\n' : '\n')
     const c = this.book.add(cut ? place(path, doc.toString(), from) : p, 'Запчасти', text)
+    // The verified copy is all we have until the editor accepts the cut.
+    c.spareMode = 'copy'
     this.registerPlace(c.places[0])
     try {
       await this.book.save(c)
@@ -1275,6 +1303,11 @@ export default class Margins extends Plugin {
         this.cm !== cm ||
         this.path !== path ||
         !cm.state.doc.eq(doc) ||
+        !cm.state.selection.eq(selection) ||
+        !this.book.cards.includes(c) ||
+        this.removing.has(c) ||
+        c.text !== text ||
+        c.problem ||
         this.view?.file?.path !== path
       )
         return new Notice('Копия сохранена. Глава изменилась, текст оставлен на месте.')
@@ -1283,8 +1316,16 @@ export default class Margins extends Plugin {
         selection: { anchor: from },
         userEvent: 'delete.selection',
       })
+      if (cm.state.doc.toString() === doc.sliceString(0, from) + doc.sliceString(to)) {
+        c.spareMode = 'cut'
+        await this.book.sync()
+      }
     }
-    if (this.current() && this.path === path) {
+    if (this.kind !== kind || this.panel !== panel) {
+      this.panel?.render()
+      return
+    }
+    if (this.current() && this.path === path && this.cm === cm) {
       this.kind = c.kind
       this.panel?.reset()
       this.choose(c, c.places[0])
@@ -1322,6 +1363,7 @@ class Panel {
   list: HTMLElement
   stage: HTMLElement
   plus: HTMLButtonElement
+  spareTools: HTMLElement
   message: HTMLElement
   get folder() {
     const dirs = folders(this.host.path)
@@ -1367,6 +1409,10 @@ class Panel {
       }
     }
     this.el.tabIndex = -1
+    // Clicks in the shared scroller belong to the panel, not the manuscript.
+    // Keep wheel and native textarea selection/drag behavior intact.
+    for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'])
+      this.el.addEventListener(type, (e) => e.stopPropagation())
     this.el.addEventListener(
       'keydown',
       (e) => {
@@ -1420,12 +1466,49 @@ class Panel {
       original = host.selection()
       e.preventDefault()
     }
+    const tools = (this.spareTools = this.el.createDiv('mm-spare-tools'))
+    tools.hidden = true
+    for (const cut of [true, false]) {
+      let pressed: EditorView['state'] | undefined
+      const button = action(
+        tools,
+        cut ? 'Перенести в запчасти' : 'Копировать в запчасти',
+        cut ? 'extract' : 'copy',
+        () => {
+          const snapshot = pressed
+          pressed = undefined
+          if (
+            snapshot &&
+            (snapshot.doc !== cm.state.doc || !snapshot.selection.eq(cm.state.selection))
+          )
+            return
+          if (
+            host.panel === this &&
+            host.kind === 'Запчасти' &&
+            !tools.hidden &&
+            !cm.state.selection.main.empty
+          )
+            void host.spare(cut)
+        },
+      )
+      button.onmousedown = (e) => {
+        pressed = cm.state
+        e.preventDefault()
+      }
+      button.onpointercancel = () => {
+        pressed = undefined
+      }
+    }
     const controls = (this.controls = this.el.createDiv('mm-controls'))
     const tabs = controls.createDiv('mm-tabs')
     for (const k of Object.keys(tabsLabels) as Tab[]) {
       const b = tabs.createEl('button', { text: tabsLabels[k] })
+      // Keep focus until click. Blurring an editor on mousedown can rebuild
+      // the list and move the button out from under the pointer before mouseup.
+      b.onmousedown = (e) => e.preventDefault()
       b.onclick = () => {
         if (host.kind === k) return
+        this.el.querySelector<HTMLTextAreaElement>('.mm-card textarea:focus')?.blur()
         this.reset()
         host.kind = k
         host.choose()
@@ -1456,7 +1539,12 @@ class Panel {
     this.undo.empty()
     this.undo.hidden = !this.host.book.undo.length
     if (this.undo.hidden) return
-    this.undo.createSpan({ text: 'Подклейка удалена' })
+    this.undo.createSpan({
+      text:
+        this.host.book.undo.at(-1)?.row.kind === 'Запчасти'
+          ? 'Запчасть удалена'
+          : 'Подклейка удалена',
+    })
     const button = this.undo.createEl('button', { text: 'Отменить' })
     button.onclick = () => {
       button.disabled = true
@@ -1597,7 +1685,8 @@ class Panel {
     if (this.list.parentElement !== owner) owner.append(this.list)
     this.controls.toggleClass('mm-static-list', separate)
     this.list.toggleClass('mm-part', !!this.folder)
-    this.el.toggleClass('mm-chapter', h.kind === 'Подклейки')
+    this.el.toggleClass('mm-chapter', h.kind !== 'Часть')
+    if (h.kind !== 'Запчасти') this.spareTools.hidden = true
     this.plus.hidden = h.kind !== 'Подклейки'
     this.partPlus.hidden = !this.folder
     for (const [k, b] of this.tabs) {
@@ -1620,7 +1709,7 @@ class Panel {
             ? this.folder
               ? 'Нажми «+», чтобы добавить подклейку к этой части.'
               : 'У главы нет каталога части.'
-            : 'Выдели текст и вызови команду для запчастей.',
+            : 'Выдели текст в главе и нажми «Перенести в запчасти» или «Копировать в запчасти».',
       })
     for (const c of cards) {
       let row = this.rows.get(c)
@@ -1725,6 +1814,21 @@ class Panel {
       this.plus.hidden = !rect
       if (rect) this.plus.style.top = (rect.top + rect.bottom) / 2 - top + 'px'
     }
+    if (this.host.kind === 'Запчасти') {
+      const range = cm.state.selection.main
+      const rect =
+        range.empty || !this.host.current()
+          ? null
+          : cm.coordsAtPos(range.head, range.head === range.to ? -1 : 1)
+      this.spareTools.hidden = !rect
+      if (rect) {
+        const half = this.spareTools.offsetHeight / 2
+        const y = (rect.top + rect.bottom) / 2 - top
+        this.spareTools.style.top =
+          Math.max((this.controls.firstElementChild as HTMLElement).offsetHeight + half + 4, y) +
+          'px'
+      }
+    }
     if (this.list.parentElement === this.controls) {
       this.setHeight(height)
       this.stage.style.height = ''
@@ -1815,6 +1919,7 @@ class Row {
   c: Card
   el: HTMLElement
   title: HTMLElement
+  badge?: HTMLElement
   body: HTMLElement
   warning: HTMLElement
   rebind?: HTMLButtonElement
@@ -1832,24 +1937,26 @@ class Row {
     const h = panel.host
     this.el = panel.stage.createDiv('mm-card')
     const head = this.el.createDiv('mm-heading')
+    if (c.kind === 'Запчасти') {
+      this.badge = head.createSpan({ cls: 'mm-spare-mode', attr: { role: 'img' } })
+      this.badge.onmousedown = (e) => e.preventDefault()
+      this.badge.onclick = (e) => e.stopPropagation()
+    }
     this.title = head.createDiv('mm-title')
     if (c.folder) {
-      this.el.addClass('mm-folder-card', 'mm-collapsed')
-      this.expand = action(head, 'Развернуть или свернуть', 'chevron-right', () =>
-        this.collapse(!this.el.hasClass('mm-collapsed')),
+      const collapsed = h.book.inFolder(c.home).length > 1
+      this.el.addClass('mm-folder-card')
+      this.el.toggleClass('mm-collapsed', collapsed)
+      this.expand = action(
+        this.el,
+        'Развернуть или свернуть',
+        collapsed ? 'chevron-right' : 'chevron-down',
+        () => this.collapse(!this.el.hasClass('mm-collapsed')),
       )
-      this.expand.setAttribute('aria-expanded', 'false')
+      this.expand.setAttribute('aria-expanded', String(!collapsed))
       this.title.onclick = () => this.expand?.click()
-      action(head, 'Открыть отдельной заметкой', 'external-link', async () => {
-        try {
-          await h.book.save(c)
-          if (c.base !== null) await h.app.workspace.getLeaf('tab').openFile(h.file(c.path))
-        } catch {
-          new Notice('Не удалось открыть подклейку.')
-        }
-      })
     } else {
-      this.expand = action(head, 'Развернуть подклейку', 'chevron-right', () => {
+      this.expand = action(this.el, 'Развернуть подклейку', 'chevron-right', () => {
         this.open = !this.open
         h.choose(c, panel.primary(c))
         panel.layout()
@@ -1861,17 +1968,26 @@ class Row {
         if (p && !p.lost) h.jump(c, p)
         else h.choose(c, p)
       }
-      this.other = action(head, 'Все привязки', 'list-tree', () => {
-        if (c.places.length < 2) return
-        const open = h.selected !== c || !h.placesOpen
-        h.choose(c, panel.primary(c))
-        h.placesOpen = open
-        panel.related()
-      })
-      this.count = this.other.createSpan('mm-count')
-      this.rebind = action(head, 'Перепривязать', 'relink', () => h.startMove(c, panel.primary(c)))
+      if (c.kind !== 'Запчасти') {
+        this.other = action(head, 'Все привязки', 'list-tree', () => {
+          if (c.places.length < 2) return
+          const open = h.selected !== c || !h.placesOpen
+          h.choose(c, panel.primary(c))
+          h.placesOpen = open
+          panel.related()
+        })
+        this.count = this.other.createSpan('mm-count')
+        this.rebind = action(head, 'Перепривязать', 'relink', () =>
+          h.startMove(c, panel.primary(c)),
+        )
+      }
     }
-    if (c.kind === 'Подклейки') action(head, 'Удалить подклейку', 'trash-2', () => h.removeCard(c))
+    this.expand.addClass('mm-expand')
+    action(head, 'Открыть в соседней панели', 'columns-2', () => void this.openNote(true))
+    action(head, 'Открыть отдельной вкладкой', 'external-link', () => void this.openNote(false))
+    action(head, c.kind === 'Запчасти' ? 'Удалить запчасть' : 'Удалить подклейку', 'trash-2', () =>
+      h.removeCard(c),
+    )
     this.warning = this.el.createDiv('mm-warning')
     this.body = this.el.createDiv('mm-body')
     this.body.addEventListener(
@@ -1887,13 +2003,32 @@ class Row {
       },
       true,
     )
+    // Focus inside the shared scroller must not reveal the old chapter caret.
+    // Only guard a click in the body, never a link, title jump or wheel scroll.
+    this.body.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('a,button')) return
+      const cm = panel.cm,
+        scroller = cm.scrollDOM
+      const top = scroller.scrollTop,
+        doc = cm.state.doc
+      if (!top) return
+      requestAnimationFrame(() => {
+        if (
+          h.panel === panel &&
+          cm.state.doc === doc &&
+          this.el.isConnected &&
+          scroller.scrollTop === 0
+        )
+          scroller.scrollTop = top
+      })
+    })
     this.el.addEventListener('focusin', (e) => {
       if (e.target === this.input && (h.selected !== c || !h.highlights.has(c)))
         h.choose(c, panel.primary(c))
     })
     this.el.onclick = (e) => {
       if ((e.target as HTMLElement).closest('button')) return
-      h.choose(c, panel.primary(c))
+      if (h.selected !== c || (!c.folder && !h.highlights.has(c))) h.choose(c, panel.primary(c))
       if ((e.target as HTMLElement).closest('a,button,input,textarea')) return
       if (this.body.contains(e.target as Node)) {
         const caret = this.body.ownerDocument.caretRangeFromPoint?.(e.clientX, e.clientY)
@@ -1910,6 +2045,31 @@ class Row {
         }
         this.edit(offset)
       }
+    }
+  }
+  private async openNote(side: boolean) {
+    const { panel, c } = this,
+      h = panel.host,
+      view = h.view
+    if (!view || h.panel !== panel) return
+    this.input?.blur()
+    try {
+      await h.book.save(c)
+      if (
+        h.panel !== panel ||
+        h.view !== view ||
+        h.removing.has(c) ||
+        !h.book.cards.includes(c) ||
+        c.problem
+      )
+        return
+      if (c.base === null) return new Notice('Сначала напиши текст карточки.')
+      const file = h.file(c.path)
+      const ws = h.app.workspace
+      const target = side ? ws.createLeafBySplit(view.leaf, 'vertical') : ws.getLeaf('tab')
+      await target.openFile(file, { active: true })
+    } catch {
+      new Notice('Не удалось открыть карточку.')
     }
   }
   measure() {
@@ -1951,6 +2111,27 @@ class Row {
   heading() {
     const { c, panel } = this
     const p = panel.primary(c)
+    if (this.badge) {
+      // Legacy versions recorded a point for cuts and a range for copies.
+      // Prefer the original trace over a subsequently moved anchor.
+      const source = c.places.length === 1 ? c.places[0] : undefined
+      const origin =
+        source && !source.title
+          ? (panel.host.recovery.memory.anchors[source.id]?.original ?? source)
+          : undefined
+      let mode = c.spareMode
+      if (!mode && origin) {
+        if (origin.from === origin.to && origin.quote === '') mode = 'cut'
+        else if (origin.to > origin.from && origin.quote) mode = 'copy'
+      }
+      this.badge.hidden = !mode
+      if (mode && this.badge.dataset.mode !== mode) {
+        this.badge.dataset.mode = mode
+        this.badge.empty()
+        drawIcon(this.badge, mode === 'cut' ? 'extract' : 'copy')
+        setTooltip(this.badge, mode === 'cut' ? 'Вырезано' : 'Скопировано', { placement: 'top' })
+      }
+    }
     this.title.setText(c.folder ? stem(c.path) : p ? shortQuote(p) : 'Без привязки')
     this.title.title = this.title.getText()
     if (this.other && this.count) {
@@ -2009,8 +2190,10 @@ class Row {
       h = panel.host
     if (h.selected !== c || !h.highlights.has(c)) h.choose(c, panel.primary(c))
     if (this.input) return
-    if (c.folder) this.collapse(false)
-    else {
+    if (c.folder) {
+      this.collapse(false)
+      this.expand!.hidden = true
+    } else {
       this.body.style.maxHeight = ''
       this.body.removeClass('mm-preview')
     }
@@ -2031,6 +2214,7 @@ class Row {
     input.onblur = () => {
       c.editing = false
       this.input = undefined
+      if (c.folder) this.expand!.hidden = false
       h.book.save(c)
       if (!c.text.trim() && c.base === null && !c.problem)
         queueMicrotask(() => {

@@ -1436,7 +1436,7 @@ var Notebook = class {
     });
   }
   async remove(c, state = {}) {
-    if (c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" || !this.cards.includes(c)) return;
+    if (!this.cards.includes(c)) return;
     await this.save(c);
     await this.enqueue(async () => {
       if (!this.cards.includes(c)) return;
@@ -1538,12 +1538,8 @@ function shortQuote(p) {
 var redraw = import_state3.StateEffect.define();
 var cmOf = (v) => v.editor?.cm;
 var norm = (s) => s.replace(/\r\n?/g, "\n");
-function action(parent2, label, icon, fn) {
-  const b = parent2.createEl("button", {
-    cls: "clickable-icon",
-    attr: { "aria-label": label, title: label }
-  });
-  if (icon === "relink") {
+function drawIcon(b, icon) {
+  if (icon === "relink" || icon === "extract") {
     const svg = b.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [name, value] of Object.entries({
       viewBox: "0 0 24 24",
@@ -1560,11 +1556,18 @@ function action(parent2, label, icon, fn) {
     const path = b.ownerDocument.createElementNS(svg.namespaceURI, "path");
     path.setAttribute(
       "d",
-      "M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3"
+      icon === "extract" ? "M15 5V3H3v18h12v-2 M3 8h2m3 0h2m3 0h2 M3 16h2m3 0h2m3 0h2 M9 12h13m-4-4 4 4-4 4" : "M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3"
     );
     svg.append(path);
     b.append(svg);
   } else (0, import_obsidian.setIcon)(b, icon);
+}
+function action(parent2, label, icon, fn) {
+  const b = parent2.createEl("button", {
+    cls: "clickable-icon",
+    attr: { "aria-label": label, title: label }
+  });
+  drawIcon(b, icon);
   b.onclick = (e) => {
     e.stopPropagation();
     fn();
@@ -1628,6 +1631,7 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "reads", /* @__PURE__ */ new WeakMap());
     __publicField(this, "removing", /* @__PURE__ */ new Set());
     __publicField(this, "removals", Promise.resolve());
+    __publicField(this, "savingSpare", false);
   }
   inTitle() {
     const container = this.view?.containerEl;
@@ -2248,8 +2252,8 @@ var Margins = class extends import_obsidian.Plugin {
     this.preview = void 0;
     const panel = this.panel;
     queueMicrotask(() => {
-      if (panel !== this.panel) return;
-      if (hits.size && ![...hits.keys()].some((c) => panel.rows.has(c))) {
+      if (panel !== this.panel || hits !== this.highlights) return;
+      if (!(this.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" && (!empty || this.pointerStarted)) && hits.size && ![...hits.keys()].some((c) => panel.rows.has(c))) {
         this.kind = Array.from(hits.keys()).some((c) => c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") ? "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" : "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438";
         panel.render();
       } else panel.active();
@@ -2389,7 +2393,8 @@ var Margins = class extends import_obsidian.Plugin {
   link() {
     const c = this.selected;
     if (!c || !this.book.cards.includes(c)) return new import_obsidian.Notice("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0432\u044B\u0431\u0435\u0440\u0438 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443.");
-    if (c.folder || c.archived) return new import_obsidian.Notice("\u0412\u044B\u0431\u0435\u0440\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u0433\u043B\u0430\u0432\u0435.");
+    if (c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" || c.folder || c.archived)
+      return new import_obsidian.Notice("\u0412\u044B\u0431\u0435\u0440\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u0433\u043B\u0430\u0432\u0435.");
     if (this.pending) return;
     const p = this.selection();
     this.registerPlace(p);
@@ -2527,11 +2532,24 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   async spare(cut) {
+    if (this.savingSpare || !this.cm || !this.current()) return;
+    if (this.inTitle()) return new import_obsidian.Notice("\u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
+    this.savingSpare = true;
+    try {
+      await this.captureSpare(cut);
+    } finally {
+      this.savingSpare = false;
+    }
+  }
+  async captureSpare(cut) {
     const cm = this.cm, doc = cm.state.doc, path = this.path;
-    const p = this.selection(), { from, to } = p;
+    const { kind, panel } = this;
+    const selection = cm.state.selection;
+    const { from, to } = selection.main;
     if (from === to) return new import_obsidian.Notice("\u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
+    const p = place(path, doc.toString(), from, to);
     const raw = await this.app.vault.read(this.file(path)).catch(() => null);
-    if (!this.current() || raw === null || this.cm !== cm || this.path !== path || !doc.eq(cm.state.doc))
+    if (!this.current() || raw === null || this.cm !== cm || this.path !== path || !doc.eq(cm.state.doc) || !selection.eq(cm.state.selection))
       return new import_obsidian.Notice("\u0413\u043B\u0430\u0432\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C \u0438\u043B\u0438 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430. \u041F\u043E\u0432\u0442\u043E\u0440\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443.");
     const rawOffset = (pos) => {
       let offset = pos;
@@ -2544,6 +2562,7 @@ var Margins = class extends import_obsidian.Plugin {
     };
     const text = norm(raw) === doc.toString() ? raw.slice(rawOffset(from), rawOffset(to)) : doc.sliceString(from, to, raw.includes("\r\n") ? "\r\n" : "\n");
     const c = this.book.add(cut ? place(path, doc.toString(), from) : p, "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438", text);
+    c.spareMode = "copy";
     this.registerPlace(c.places[0]);
     try {
       await this.book.save(c);
@@ -2555,15 +2574,23 @@ var Margins = class extends import_obsidian.Plugin {
       return;
     }
     if (cut) {
-      if (!this.current() || this.cm !== cm || this.path !== path || !cm.state.doc.eq(doc) || this.view?.file?.path !== path)
+      if (!this.current() || this.cm !== cm || this.path !== path || !cm.state.doc.eq(doc) || !cm.state.selection.eq(selection) || !this.book.cards.includes(c) || this.removing.has(c) || c.text !== text || c.problem || this.view?.file?.path !== path)
         return new import_obsidian.Notice("\u041A\u043E\u043F\u0438\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430. \u0413\u043B\u0430\u0432\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C, \u0442\u0435\u043A\u0441\u0442 \u043E\u0441\u0442\u0430\u0432\u043B\u0435\u043D \u043D\u0430 \u043C\u0435\u0441\u0442\u0435.");
       cm.dispatch({
         changes: { from, to },
         selection: { anchor: from },
         userEvent: "delete.selection"
       });
+      if (cm.state.doc.toString() === doc.sliceString(0, from) + doc.sliceString(to)) {
+        c.spareMode = "cut";
+        await this.book.sync();
+      }
     }
-    if (this.current() && this.path === path) {
+    if (this.kind !== kind || this.panel !== panel) {
+      this.panel?.render();
+      return;
+    }
+    if (this.current() && this.path === path && this.cm === cm) {
       this.kind = c.kind;
       this.panel?.reset();
       this.choose(c, c.places[0]);
@@ -2601,6 +2628,7 @@ var Panel = class {
     __publicField(this, "list");
     __publicField(this, "stage");
     __publicField(this, "plus");
+    __publicField(this, "spareTools");
     __publicField(this, "message");
     __publicField(this, "tabs", /* @__PURE__ */ new Map());
     __publicField(this, "rows", /* @__PURE__ */ new Map());
@@ -2643,6 +2671,8 @@ var Panel = class {
       };
     };
     this.el.tabIndex = -1;
+    for (const type of ["pointerdown", "mousedown", "click", "dblclick"])
+      this.el.addEventListener(type, (e) => e.stopPropagation());
     this.el.addEventListener(
       "keydown",
       (e) => {
@@ -2683,12 +2713,39 @@ var Panel = class {
       original = host.selection();
       e.preventDefault();
     };
+    const tools = this.spareTools = this.el.createDiv("mm-spare-tools");
+    tools.hidden = true;
+    for (const cut of [true, false]) {
+      let pressed;
+      const button = action(
+        tools,
+        cut ? "\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438" : "\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438",
+        cut ? "extract" : "copy",
+        () => {
+          const snapshot2 = pressed;
+          pressed = void 0;
+          if (snapshot2 && (snapshot2.doc !== cm.state.doc || !snapshot2.selection.eq(cm.state.selection)))
+            return;
+          if (host.panel === this && host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" && !tools.hidden && !cm.state.selection.main.empty)
+            void host.spare(cut);
+        }
+      );
+      button.onmousedown = (e) => {
+        pressed = cm.state;
+        e.preventDefault();
+      };
+      button.onpointercancel = () => {
+        pressed = void 0;
+      };
+    }
     const controls = this.controls = this.el.createDiv("mm-controls");
     const tabs = controls.createDiv("mm-tabs");
     for (const k of Object.keys(tabsLabels)) {
       const b = tabs.createEl("button", { text: tabsLabels[k] });
+      b.onmousedown = (e) => e.preventDefault();
       b.onclick = () => {
         if (host.kind === k) return;
+        this.el.querySelector(".mm-card textarea:focus")?.blur();
         this.reset();
         host.kind = k;
         host.choose();
@@ -2726,7 +2783,9 @@ var Panel = class {
     this.undo.empty();
     this.undo.hidden = !this.host.book.undo.length;
     if (this.undo.hidden) return;
-    this.undo.createSpan({ text: "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430" });
+    this.undo.createSpan({
+      text: this.host.book.undo.at(-1)?.row.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u044C \u0443\u0434\u0430\u043B\u0435\u043D\u0430" : "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430"
+    });
     const button = this.undo.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C" });
     button.onclick = () => {
       button.disabled = true;
@@ -2842,7 +2901,8 @@ var Panel = class {
     if (this.list.parentElement !== owner) owner.append(this.list);
     this.controls.toggleClass("mm-static-list", separate);
     this.list.toggleClass("mm-part", !!this.folder);
-    this.el.toggleClass("mm-chapter", h.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438");
+    this.el.toggleClass("mm-chapter", h.kind !== "\u0427\u0430\u0441\u0442\u044C");
+    if (h.kind !== "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438") this.spareTools.hidden = true;
     this.plus.hidden = h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
     this.partPlus.hidden = !this.folder;
     for (const [k, b] of this.tabs) {
@@ -2860,7 +2920,7 @@ var Panel = class {
     if (!cards.length && h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438")
       this.stage.createDiv({
         cls: "mm-empty",
-        text: h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? "\u041D\u0430\u0436\u043C\u0438 \xAB+\xBB, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u044D\u0442\u043E\u0439 \u0447\u0430\u0441\u0442\u0438." : "\u0423 \u0433\u043B\u0430\u0432\u044B \u043D\u0435\u0442 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0447\u0430\u0441\u0442\u0438." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u044B\u0437\u043E\u0432\u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \u0434\u043B\u044F \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0435\u0439."
+        text: h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? "\u041D\u0430\u0436\u043C\u0438 \xAB+\xBB, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u044D\u0442\u043E\u0439 \u0447\u0430\u0441\u0442\u0438." : "\u0423 \u0433\u043B\u0430\u0432\u044B \u043D\u0435\u0442 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0447\u0430\u0441\u0442\u0438." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0432 \u0433\u043B\u0430\u0432\u0435 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\xBB \u0438\u043B\u0438 \xAB\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\xBB."
       });
     for (const c of cards) {
       let row = this.rows.get(c);
@@ -2959,6 +3019,16 @@ var Panel = class {
       this.plus.hidden = !rect;
       if (rect) this.plus.style.top = (rect.top + rect.bottom) / 2 - top + "px";
     }
+    if (this.host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438") {
+      const range = cm.state.selection.main;
+      const rect = range.empty || !this.host.current() ? null : cm.coordsAtPos(range.head, range.head === range.to ? -1 : 1);
+      this.spareTools.hidden = !rect;
+      if (rect) {
+        const half = this.spareTools.offsetHeight / 2;
+        const y = (rect.top + rect.bottom) / 2 - top;
+        this.spareTools.style.top = Math.max(this.controls.firstElementChild.offsetHeight + half + 4, y) + "px";
+      }
+    }
     if (this.list.parentElement === this.controls) {
       this.setHeight(height);
       this.stage.style.height = "";
@@ -3041,6 +3111,7 @@ var Row = class {
     __publicField(this, "c");
     __publicField(this, "el");
     __publicField(this, "title");
+    __publicField(this, "badge");
     __publicField(this, "body");
     __publicField(this, "warning");
     __publicField(this, "rebind");
@@ -3057,27 +3128,26 @@ var Row = class {
     const h = panel.host;
     this.el = panel.stage.createDiv("mm-card");
     const head = this.el.createDiv("mm-heading");
+    if (c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438") {
+      this.badge = head.createSpan({ cls: "mm-spare-mode", attr: { role: "img" } });
+      this.badge.onmousedown = (e) => e.preventDefault();
+      this.badge.onclick = (e) => e.stopPropagation();
+    }
     this.title = head.createDiv("mm-title");
     if (c.folder) {
-      this.el.addClass("mm-folder-card", "mm-collapsed");
+      const collapsed = h.book.inFolder(c.home).length > 1;
+      this.el.addClass("mm-folder-card");
+      this.el.toggleClass("mm-collapsed", collapsed);
       this.expand = action(
-        head,
+        this.el,
         "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u0438\u043B\u0438 \u0441\u0432\u0435\u0440\u043D\u0443\u0442\u044C",
-        "chevron-right",
+        collapsed ? "chevron-right" : "chevron-down",
         () => this.collapse(!this.el.hasClass("mm-collapsed"))
       );
-      this.expand.setAttribute("aria-expanded", "false");
+      this.expand.setAttribute("aria-expanded", String(!collapsed));
       this.title.onclick = () => this.expand?.click();
-      action(head, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u043E\u0439 \u0437\u0430\u043C\u0435\u0442\u043A\u043E\u0439", "external-link", async () => {
-        try {
-          await h.book.save(c);
-          if (c.base !== null) await h.app.workspace.getLeaf("tab").openFile(h.file(c.path));
-        } catch {
-          new import_obsidian.Notice("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443.");
-        }
-      });
     } else {
-      this.expand = action(head, "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "chevron-right", () => {
+      this.expand = action(this.el, "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "chevron-right", () => {
         this.open = !this.open;
         h.choose(c, panel.primary(c));
         panel.layout();
@@ -3089,17 +3159,32 @@ var Row = class {
         if (p && !p.lost) h.jump(c, p);
         else h.choose(c, p);
       };
-      this.other = action(head, "\u0412\u0441\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438", "list-tree", () => {
-        if (c.places.length < 2) return;
-        const open = h.selected !== c || !h.placesOpen;
-        h.choose(c, panel.primary(c));
-        h.placesOpen = open;
-        panel.related();
-      });
-      this.count = this.other.createSpan("mm-count");
-      this.rebind = action(head, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", () => h.startMove(c, panel.primary(c)));
+      if (c.kind !== "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438") {
+        this.other = action(head, "\u0412\u0441\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438", "list-tree", () => {
+          if (c.places.length < 2) return;
+          const open = h.selected !== c || !h.placesOpen;
+          h.choose(c, panel.primary(c));
+          h.placesOpen = open;
+          panel.related();
+        });
+        this.count = this.other.createSpan("mm-count");
+        this.rebind = action(
+          head,
+          "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C",
+          "relink",
+          () => h.startMove(c, panel.primary(c))
+        );
+      }
     }
-    if (c.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") action(head, "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "trash-2", () => h.removeCard(c));
+    this.expand.addClass("mm-expand");
+    action(head, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0432 \u0441\u043E\u0441\u0435\u0434\u043D\u0435\u0439 \u043F\u0430\u043D\u0435\u043B\u0438", "columns-2", () => void this.openNote(true));
+    action(head, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u043E\u0439 \u0432\u043A\u043B\u0430\u0434\u043A\u043E\u0439", "external-link", () => void this.openNote(false));
+    action(
+      head,
+      c.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u044C" : "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443",
+      "trash-2",
+      () => h.removeCard(c)
+    );
     this.warning = this.el.createDiv("mm-warning");
     this.body = this.el.createDiv("mm-body");
     this.body.addEventListener(
@@ -3115,13 +3200,23 @@ var Row = class {
       },
       true
     );
+    this.body.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("a,button")) return;
+      const cm = panel.cm, scroller = cm.scrollDOM;
+      const top = scroller.scrollTop, doc = cm.state.doc;
+      if (!top) return;
+      requestAnimationFrame(() => {
+        if (h.panel === panel && cm.state.doc === doc && this.el.isConnected && scroller.scrollTop === 0)
+          scroller.scrollTop = top;
+      });
+    });
     this.el.addEventListener("focusin", (e) => {
       if (e.target === this.input && (h.selected !== c || !h.highlights.has(c)))
         h.choose(c, panel.primary(c));
     });
     this.el.onclick = (e) => {
       if (e.target.closest("button")) return;
-      h.choose(c, panel.primary(c));
+      if (h.selected !== c || !c.folder && !h.highlights.has(c)) h.choose(c, panel.primary(c));
       if (e.target.closest("a,button,input,textarea")) return;
       if (this.body.contains(e.target)) {
         const caret = this.body.ownerDocument.caretRangeFromPoint?.(e.clientX, e.clientY);
@@ -3135,6 +3230,23 @@ var Row = class {
         this.edit(offset);
       }
     };
+  }
+  async openNote(side) {
+    const { panel, c } = this, h = panel.host, view = h.view;
+    if (!view || h.panel !== panel) return;
+    this.input?.blur();
+    try {
+      await h.book.save(c);
+      if (h.panel !== panel || h.view !== view || h.removing.has(c) || !h.book.cards.includes(c) || c.problem)
+        return;
+      if (c.base === null) return new import_obsidian.Notice("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043D\u0430\u043F\u0438\u0448\u0438 \u0442\u0435\u043A\u0441\u0442 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438.");
+      const file = h.file(c.path);
+      const ws = h.app.workspace;
+      const target2 = side ? ws.createLeafBySplit(view.leaf, "vertical") : ws.getLeaf("tab");
+      await target2.openFile(file, { active: true });
+    } catch {
+      new import_obsidian.Notice("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443.");
+    }
   }
   measure() {
     const chrome = this.el.offsetHeight - this.body.offsetHeight;
@@ -3174,6 +3286,22 @@ var Row = class {
   heading() {
     const { c, panel } = this;
     const p = panel.primary(c);
+    if (this.badge) {
+      const source = c.places.length === 1 ? c.places[0] : void 0;
+      const origin = source && !source.title ? panel.host.recovery.memory.anchors[source.id]?.original ?? source : void 0;
+      let mode = c.spareMode;
+      if (!mode && origin) {
+        if (origin.from === origin.to && origin.quote === "") mode = "cut";
+        else if (origin.to > origin.from && origin.quote) mode = "copy";
+      }
+      this.badge.hidden = !mode;
+      if (mode && this.badge.dataset.mode !== mode) {
+        this.badge.dataset.mode = mode;
+        this.badge.empty();
+        drawIcon(this.badge, mode === "cut" ? "extract" : "copy");
+        (0, import_obsidian.setTooltip)(this.badge, mode === "cut" ? "\u0412\u044B\u0440\u0435\u0437\u0430\u043D\u043E" : "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E", { placement: "top" });
+      }
+    }
     this.title.setText(c.folder ? stem(c.path) : p ? shortQuote(p) : "\u0411\u0435\u0437 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438");
     this.title.title = this.title.getText();
     if (this.other && this.count) {
@@ -3230,8 +3358,10 @@ var Row = class {
     const { panel, c } = this, h = panel.host;
     if (h.selected !== c || !h.highlights.has(c)) h.choose(c, panel.primary(c));
     if (this.input) return;
-    if (c.folder) this.collapse(false);
-    else {
+    if (c.folder) {
+      this.collapse(false);
+      this.expand.hidden = true;
+    } else {
       this.body.style.maxHeight = "";
       this.body.removeClass("mm-preview");
     }
@@ -3252,6 +3382,7 @@ var Row = class {
     input.onblur = () => {
       c.editing = false;
       this.input = void 0;
+      if (c.folder) this.expand.hidden = false;
       h.book.save(c);
       if (!c.text.trim() && c.base === null && !c.problem)
         queueMicrotask(() => {

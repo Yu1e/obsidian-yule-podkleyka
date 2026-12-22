@@ -6,7 +6,7 @@ body :is(.mm-panel, .mm-sources) {
   --mm-hover: #e9e9e9;
   --mm-ink: #222;
   --mm-muted: #5c5c5c;
-  --mm-faint: #888;
+  --mm-faint: #808080;
   --mm-accent: #7141bf;
   --mm-warning: #995400;
   color: var(--mm-ink) !important;
@@ -19,7 +19,7 @@ body.theme-dark :is(.mm-panel, .mm-sources) {
   --mm-hover: #343434;
   --mm-ink: #dadada;
   --mm-muted: #b3b3b3;
-  --mm-faint: #999;
+  --mm-faint: #919191;
   --mm-accent: #c5a5ff;
   --mm-warning: #ffc373;
   color: var(--mm-ink) !important;
@@ -173,6 +173,7 @@ body.theme-dark :is(.mm-panel, .mm-sources) {
 .mm-panel :is(button, .mm-title, .mm-count) {
   font-size: var(--mm-control-size) !important;
 }
+.mm-panel .mm-spare-mode svg,
 .mm-panel .clickable-icon svg {
   width: var(--mm-control-size) !important;
   height: var(--mm-control-size) !important;
@@ -443,4 +444,80 @@ body .view-content .mm-panel .mm-card:is(.is-active, .mm-hit) {
 }
 .mm-warning .clickable-icon {
   flex-shrink: 0;
+}
+
+/* The selection tools travel with the text, including an empty spares list. */
+.mm-panel .mm-spare-tools {
+  position: absolute;
+  left: 3px;
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  background: var(--mm-panel) !important;
+}
+.mm-panel .mm-spare-tools button {
+  padding: 3px;
+}
+.mm-panel .mm-card {
+  font-size: var(--mm-control-size);
+  container-type: inline-size;
+}
+.mm-panel .mm-part .mm-card {
+  position: relative;
+}
+.mm-panel .mm-expand {
+  position: absolute;
+  bottom: 9px;
+  right: 2px;
+  z-index: 1;
+  padding: 2px;
+  background: var(--mm-paper) !important;
+  border-radius: 4px;
+}
+.mm-panel .mm-expand[aria-expanded=true] {
+  right: 0;
+  bottom: 7px;
+}
+.mm-panel .mm-heading {
+  font-size: var(--mm-control-size);
+}
+.mm-panel .mm-title,
+.mm-panel .mm-tabs button:not(.is-active),
+.mm-panel .clickable-icon {
+  color: var(--mm-faint) !important;
+}
+.mm-panel .clickable-icon:hover,
+.mm-panel .mm-tabs button:not(.is-active):hover {
+  color: var(--mm-ink) !important;
+}
+
+@container (max-width: 11em) {
+  .mm-card > .mm-heading {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .mm-card > .mm-heading .mm-title {
+    flex: 1 0 100%;
+    max-width: 100%;
+  }
+  .mm-panel .mm-card > .mm-heading .clickable-icon {
+    padding: 1px;
+  }
+}
+
+.mm-panel .mm-spare-mode {
+  display: inline-flex;
+  flex: none;
+  color: var(--mm-faint) !important;
+  cursor: default;
+  margin-right: 3px;
+}
+.mm-panel .mm-spare-mode svg {
+  pointer-events: none;
+}
+@container (max-width: 11em) {
+  .mm-card > .mm-heading .mm-spare-mode + .mm-title {
+    flex-basis: calc(100% - 1em - 6px);
+  }
 }

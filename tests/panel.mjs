@@ -101,9 +101,14 @@ class Plugin {
 const obsidian = {
   Plugin,
   TFile,
+  TFolder: class {},
   MarkdownView,
   editorInfoField,
   editorLivePreviewField,
+  setTooltip(el, label, options) {
+    el.setAttribute('aria-label', label)
+    el.dataset.placement = options.placement
+  },
   setIcon(el, icon) {
     el.dataset.icon = icon
   },
@@ -835,11 +840,211 @@ test('Запчасти движутся с главой, карточки час
   panel.tabs.get('Часть').click()
   assert.equal(panel.list.parentElement, panel.controls)
   const card = panel.rows.get(h.book.cards[1])
-  assert.equal(card.expand.getAttribute('aria-expanded'), 'false')
+  assert.equal(card.expand.getAttribute('aria-expanded'), 'true')
   card.expand.click()
-  assert.equal(card.expand.getAttribute('aria-expanded'), 'true')
+  assert.equal(card.expand.getAttribute('aria-expanded'), 'false')
   await at(cm, 25)
-  assert.equal(card.expand.getAttribute('aria-expanded'), 'true')
+  assert.equal(card.expand.getAttribute('aria-expanded'), 'false')
   panel.tabs.get('Запчасти').click()
   assert.equal(panel.list.parentElement, panel.el)
+})
+
+test('Запчасти до и после выделения. Копирование и перенос с проверкой записи, корзина и возврат', async (t) => {
+  const { h, cm, files } = await setup(t, [row('маяк', [first])])
+  const p = h.panel
+  cm.coordsAtPos = () => new DOMRect(5, 150, 1, 20)
+  p.tabs.get('Запчасти').click()
+  await tick()
+  assert.ok(p.spareTools.hidden)
+  await at(cm, 4, 0)
+  assert.equal(h.kind, 'Запчасти')
+  assert.equal(p.spareTools.hidden, false)
+  const [cut, copy] = p.spareTools.querySelectorAll('button')
+  assert.ok(cut.querySelector('svg path'))
+  copy.click()
+  copy.click()
+  await tick()
+  assert.equal(h.book.cards.length, 2)
+  const card = h.book.cards.at(-1)
+  assert.equal(files.get(card.path), 'Утро')
+  assert.equal(cm.state.doc.toString(), docA)
+  assert.equal(card.places.length, 1)
+  const r = p.rows.get(card)
+  assert.equal(r.other, undefined)
+  assert.equal(r.rebind, undefined)
+  assert.equal(card.spareMode, 'copy')
+  assert.equal(r.badge.getAttribute('aria-label'), 'Скопировано')
+  assert.equal(r.badge.dataset.icon, 'copy')
+  assert.equal(r.el.querySelector('.mm-heading .mm-expand'), null)
+  r.el.querySelector('[title="Удалить запчасть"]').click()
+  await h.removals
+  assert.ok(!files.has(card.path))
+  assert.match(p.undo.textContent, /Запчасть удалена/)
+  p.undo.querySelector('button').click()
+  await tick()
+  assert.equal(files.get(card.path), 'Утро')
+  assert.equal(h.book.cards.at(-1).spareMode, 'copy')
+  assert.deepEqual(h.book.cards.at(-1).places, card.places)
+  p.tabs.get('Подклейки').click()
+  await at(cm, 7, 12)
+  p.tabs.get('Запчасти').click()
+  await tick()
+  assert.equal(p.spareTools.hidden, false)
+  cut.click()
+  await tick()
+  assert.equal(files.get(h.book.cards.at(-1).path), 'тихая')
+  assert.equal(h.book.cards.at(-1).spareMode, 'cut')
+  assert.equal(h.saved.rows.at(-1).spareMode, 'cut')
+  const badge = p.rows.get(h.book.cards.at(-1)).badge
+  assert.equal(badge.getAttribute('aria-label'), 'Вырезано')
+  assert.equal(
+    badge.querySelector('path').getAttribute('d'),
+    cut.querySelector('path').getAttribute('d'),
+  )
+  assert.equal(cm.state.doc.toString(), docA.slice(0, 7) + docA.slice(12))
+  assert.equal(h.book.cards.at(-1).places.length, 1)
+  assert.equal(p.spareTools.hidden, true)
+})
+test('Если между нажатием и отпусканием мыши выделение изменилось, вырезание отменяется', async (t) => {
+  const { h, cm } = await setup(t, [])
+  cm.coordsAtPos = () => new DOMRect(5, 150, 1, 20)
+  h.panel.tabs.get('Запчасти').click()
+  await at(cm, 0, 4)
+  const cut = h.panel.spareTools.firstElementChild
+  const down = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  cut.dispatchEvent(down)
+  assert.ok(down.defaultPrevented)
+  await at(cm, 7, 12)
+  cut.click()
+  await tick()
+  assert.equal(cm.state.doc.toString(), docA)
+  assert.equal(h.book.cards.length, 0)
+})
+test('Повторный щелчок в поле сохраняет прокрутку. Переход на соседнюю вкладку записывает ввод', async (t) => {
+  const { h, cm, files } = await setup(t, [row('деталь', [first], A, { kind: 'Запчасти' })])
+  const p = h.panel
+  p.tabs.get('Запчасти').click()
+  const card = h.book.cards[0],
+    r = p.rows.get(card)
+  cm.scrollDOM.scrollTop = 725
+  r.body.click()
+  r.input.value = 'Дополненная деталь'
+  r.input.dispatchEvent(new Event('input'))
+  let editorClicks = 0
+  cm.scrollDOM.addEventListener('click', () => editorClicks++)
+  const hits = h.highlights
+  r.input.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  cm.scrollDOM.scrollTop = 0 // simulate a host focus scroll back to the caret
+  r.input.click()
+  await tick()
+  assert.equal(h.highlights, hits)
+  assert.equal(editorClicks, 0)
+  assert.equal(cm.scrollDOM.scrollTop, 725)
+  const tab = p.tabs.get('Подклейки')
+  const down = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  tab.dispatchEvent(down)
+  assert.ok(down.defaultPrevented)
+  assert.equal(document.activeElement, r.input)
+  tab.click()
+  await h.book.pending
+  assert.equal(h.kind, 'Подклейки')
+  assert.equal(files.get(card.path), 'Дополненная деталь')
+  assert.equal(cm.scrollDOM.scrollTop, 725)
+})
+test('Открытие карточки справа или в новой вкладке использует файл после сохранения', async (t) => {
+  const { h, files, views } = await setup(t, [row('карточка', [first])])
+  const opened = []
+  const target = { openFile: async (file) => opened.push([file.path, files.get(file.path)]) }
+  h.app.workspace.createLeafBySplit = (leaf, dir) => {
+    assert.equal(leaf, views[0].leaf)
+    assert.equal(dir, 'vertical')
+    return target
+  }
+  h.app.workspace.getLeaf = (mode) => {
+    assert.equal(mode, 'tab')
+    return target
+  }
+  const c = h.book.cards[0],
+    r = h.panel.rows.get(c)
+  r.body.click()
+  r.input.value = 'Сохранено'
+  r.input.dispatchEvent(new Event('input'))
+  for (const name of ['Открыть в соседней панели', 'Открыть отдельной вкладкой']) {
+    r.el.querySelector('[title="' + name + '"]').click()
+    await tick()
+  }
+  assert.deepEqual(opened, [
+    [c.path, 'Сохранено'],
+    [c.path, 'Сохранено'],
+  ])
+})
+
+test('Завершение записи запчасти не возвращает пользователя на закрытую вкладку', async (t) => {
+  const { h, cm, files } = await setup(t, [])
+  const p = h.panel
+  await at(cm, 0, 4)
+  p.tabs.get('Запчасти').click()
+  const create = h.book.io.create
+  let release, notify
+  const started = new Promise((resolve) => {
+    notify = resolve
+  })
+  const wait = new Promise((resolve) => {
+    release = resolve
+  })
+  h.book.io.create = async (...args) => {
+    notify()
+    await wait
+    await create(...args)
+  }
+  const job = h.spare(false)
+  await started
+  p.tabs.get('Подклейки').click()
+  release()
+  await job
+  assert.equal(h.kind, 'Подклейки')
+  assert.equal(files.get(h.book.cards[0].path), 'Утро')
+  assert.equal(cm.state.doc.toString(), docA)
+})
+
+test('Вид старых запчастей по исходной привязке. Значки с подсказкой сверху не активируют карточку', async (t) => {
+  const spare = (name, places, extra = {}) => row(name, places, A, { kind: 'Запчасти', ...extra })
+  const { h, cm } = await setup(t, [
+    spare('точка', [point]),
+    spare('диапазон', [first]),
+    spare('неизвестно', [titlePlace(A)]),
+    spare('изменена', [point], { spareMode: 'copy' }),
+  ])
+  h.panel.tabs.get('Запчасти').click()
+  const [cut, copy, unknown, changed] = [...h.panel.rows.values()]
+  assert.equal(cut.badge.dataset.mode, 'cut')
+  assert.equal(copy.badge.dataset.mode, 'copy')
+  assert.equal(unknown.badge.hidden, true)
+  assert.equal(changed.badge.dataset.mode, 'copy')
+  const before = cm.state.selection
+  for (const row of [cut, copy, changed]) {
+    assert.equal(row.badge.dataset.placement, 'top')
+    assert.equal(row.badge.closest('button'), null)
+    row.badge.click()
+    assert.equal(row.input, undefined)
+    assert.equal(h.selected, undefined)
+    assert.equal(cm.state.selection, before)
+  }
+  assert.equal(cut.c.spareMode, undefined)
+  assert.equal(copy.c.spareMode, undefined)
+})
+
+test('Смена выделения во время записи сохраняет только копию и не вырезает текст', async (t) => {
+  const { h, cm, files } = await setup(t, [])
+  await at(cm, 0, 4)
+  const create = h.book.io.create
+  h.book.io.create = async (...args) => {
+    await create(...args)
+    cm.dispatch({ selection: { anchor: 7, head: 12 } })
+  }
+  // The fake Notice throws its message so unexpected failures cannot pass silently.
+  await assert.rejects(h.spare(true), /Копия сохранена/)
+  assert.equal(cm.state.doc.toString(), docA)
+  assert.equal(h.saved.rows[0].spareMode, 'copy')
+  assert.equal(files.get(h.saved.rows[0].path), 'Утро')
 })
