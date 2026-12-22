@@ -33,17 +33,48 @@ body.theme-dark :is(.mm-panel, .mm-sources) {
   flex: 1 1 0;
   min-width: 0;
 }
-.mm-panel {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  position: relative;
-  height: 100%;
-  max-width: 65%;
-  min-width: min(235px, 50%);
+.view-content.mm-split .cm-scroller.mm-scroll {
+  padding-right: calc(var(--mm-margin) + var(--mm-width)) !important;
+  scrollbar-gutter: stable;
+}
+.mm-scroll > .mm-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--mm-width);
+  min-height: 100%;
+  box-sizing: border-box;
+  overflow-anchor: none;
   background: var(--mm-panel) !important;
   border-left: 1px solid var(--mm-border) !important;
-  font-size: var(--font-ui-small);
+  font: var(--font-ui-small) var(--font-interface);
+}
+.mm-panel .mm-controls {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--mm-viewport);
+  background: var(--mm-panel) !important;
+}
+.mm-controls.mm-static-list {
+  height: var(--mm-viewport);
+}
+.mm-static-list .mm-list:not(.mm-part) {
+  overscroll-behavior: auto;
+}
+.mm-panel > .mm-list {
+  position: absolute;
+  inset: 0 0 auto;
+  overflow: visible;
+}
+.mm-panel.mm-chapter > .mm-list {
+  left: 23px;
+}
+.mm-panel .mm-body.mm-preview {
+  box-sizing: border-box;
+  overflow: hidden;
 }
 .mm-panel [hidden] {
   display: none;
@@ -90,7 +121,8 @@ body.theme-dark :is(.mm-panel, .mm-sources) {
   overscroll-behavior: contain;
 }
 .mm-upper {
-  flex: 0 0 calc(50% - 38px);
+  flex: 0 1 calc(var(--mm-viewport) * 0.5 - 38px);
+  height: calc(var(--mm-viewport) * 0.5 - 38px);
   padding: 0 12px 10px;
   border-bottom: 1px solid var(--mm-border) !important;
   margin-bottom: 6px;

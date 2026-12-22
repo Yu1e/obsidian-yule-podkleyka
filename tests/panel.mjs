@@ -695,7 +695,7 @@ test('Реальное удаление главы до пустого доку�
   assert.deepEqual(p, first)
 })
 
-test('Щелчок по абзацу, фокус поля и прокрутка до края сохраняют выбор и положение главы', async (t) => {
+test('Щелчок по абзацу и фокус поля сохраняют выбор в общей области прокрутки', async (t) => {
   const { h, cm } = await setup(t, [row('абзац', [first])])
   const card = h.book.cards[0],
     r = h.panel.rows.get(card)
@@ -711,14 +711,31 @@ test('Щелчок по абзацу, фокус поля и прокрутка 
   r.input.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }))
   assert.equal(h.highlights.get(card), card.places[0])
   const list = h.panel.list
-  const top = cm.scrollDOM.scrollTop
+  assert.equal(h.panel.el.parentElement, cm.scrollDOM)
+  assert.ok(cm.scrollDOM.contains(list))
+  assert.ok(!cm.contentDOM.contains(list))
+  let received = 0
+  cm.scrollDOM.addEventListener('wheel', (e) => {
+    received += e.deltaY
+  })
   const wheel = new window.WheelEvent('wheel', { deltaY: 120, cancelable: true, bubbles: true })
   list.dispatchEvent(wheel)
   assert.equal(wheel.defaultPrevented, false)
-  assert.equal(cm.scrollDOM.scrollTop, top)
-  list.scrollTop = 122
-  cm.scrollDOM.dispatchEvent(new Event('scroll'))
-  assert.equal(list.scrollTop, 122)
+  assert.equal(received, 120)
+  const y = r.el.style.top
+  for (const top of [122, 37, 310, 0]) {
+    cm.scrollDOM.scrollTop = top
+    cm.scrollDOM.dispatchEvent(new Event('scroll'))
+    h.panel.layout()
+    await tick()
+    assert.equal(r.el.style.top, y)
+    assert.equal(list.scrollTop, 0)
+    assert.equal(cm.scrollDOM.scrollTop, top)
+  }
+  h.toggle()
+  assert.equal(cm.scrollDOM.querySelector('.mm-panel'), null)
+  assert.equal(cm.scrollDOM.style.getPropertyValue('--mm-width'), '')
+  assert.ok(!cm.scrollDOM.hasClass('mm-scroll'))
 })
 
 test('Ручное закрытие и повторное открытие панели сохраняются при перезапуске', async (t) => {
@@ -737,4 +754,92 @@ test('Ручное закрытие и повторное открытие па�
   assert.ok(next.panel)
   const { h: last } = await setup(t, [], false, next.saved)
   assert.ok(last.panel)
+})
+
+test('Стрелка раскрывает подклейку до смены абзаца. Изменения карточек не прокручивают главу', async (t) => {
+  const { h, cm, files } = await setup(t, [
+    row('длинная', [first]),
+    row('соседняя', [place(A, docA, 23)]),
+  ])
+  const [a, b] = h.book.cards
+  const r = h.panel.rows.get(a),
+    second = h.panel.rows.get(b)
+  const before = structuredClone(h.book.cards.map((c) => c.places))
+  const original = new Map(files)
+  Object.defineProperty(cm.scrollDOM, 'clientHeight', { value: 600, configurable: true })
+  cm.scrollDOM.scrollTop = 80
+  let distance = 108
+  cm.coordsAtPos = (pos) =>
+    new DOMRect(10, (pos >= 23 ? distance : 0) + 40 - cm.scrollDOM.scrollTop, 1, 20)
+  h.panel.el.getBoundingClientRect = () => new DOMRect(0, -cm.scrollDOM.scrollTop, 300, 800)
+  r.measure = () => ({ full: 220, two: 90, one: 70 })
+  second.measure = () => ({ full: 60, two: 60, one: 60 })
+  h.panel.layout()
+  await tick()
+  assert.equal(r.expand.hidden, false)
+  assert.equal(r.expand.getAttribute('aria-expanded'), 'false')
+  assert.match(r.body.style.maxHeight, /2lh/)
+  assert.equal(second.expand.hidden, true)
+  const top = r.el.style.top
+  r.expand.click()
+  await tick()
+  assert.equal(r.expand.getAttribute('aria-expanded'), 'true')
+  assert.equal(r.body.style.maxHeight, '')
+  await at(cm, 8)
+  assert.equal(r.open, true)
+  await at(cm, 24)
+  assert.equal(r.open, false)
+  assert.match(r.body.style.maxHeight, /2lh/)
+  assert.equal(r.el.style.top, top)
+  distance = 78
+  h.panel.layout()
+  await tick()
+  assert.match(r.body.style.maxHeight, /1lh/)
+  distance = 300
+  h.panel.layout()
+  await tick()
+  assert.equal(r.expand.hidden, true)
+  assert.equal(r.body.style.maxHeight, '')
+  assert.equal(cm.scrollDOM.scrollTop, 80)
+  assert.deepEqual(
+    h.book.cards.map((c) => c.places),
+    before,
+  )
+  assert.deepEqual(files, original)
+})
+
+test('При сворачивании последней подклейки место чтения сохраняется до прокрутки обратно', async (t) => {
+  const { h, cm } = await setup(t, [row('последняя', [first])])
+  const panel = h.panel
+  Object.defineProperty(cm.scrollDOM, 'clientHeight', { value: 500, configurable: true })
+  cm.scrollDOM.scrollTop = 940
+  panel.setHeight(1230)
+  assert.equal(panel.el.style.height, '1440px')
+  cm.scrollDOM.scrollTop = 875
+  cm.scrollDOM.dispatchEvent(new Event('scroll'))
+  assert.equal(panel.el.style.height, '1375px')
+  cm.scrollDOM.scrollTop = 620
+  cm.scrollDOM.dispatchEvent(new Event('scroll'))
+  assert.equal(panel.el.style.height, '1230px')
+})
+
+test('Запчасти движутся с главой, карточки части имеют собственный список', async (t) => {
+  const { h, cm } = await setup(t, [
+    row('деталь', [first], A, { kind: 'Запчасти' }),
+    row('часть', [], 'Роман/Часть 1', { folder: true }),
+  ])
+  const panel = h.panel
+  panel.tabs.get('Запчасти').click()
+  assert.equal(panel.list.parentElement, panel.el)
+  assert.equal(panel.el.parentElement, cm.scrollDOM)
+  panel.tabs.get('Часть').click()
+  assert.equal(panel.list.parentElement, panel.controls)
+  const card = panel.rows.get(h.book.cards[1])
+  assert.equal(card.expand.getAttribute('aria-expanded'), 'false')
+  card.expand.click()
+  assert.equal(card.expand.getAttribute('aria-expanded'), 'true')
+  await at(cm, 25)
+  assert.equal(card.expand.getAttribute('aria-expanded'), 'true')
+  panel.tabs.get('Запчасти').click()
+  assert.equal(panel.list.parentElement, panel.el)
 })

@@ -1198,6 +1198,29 @@ function bands(items, width, minimum, tolerance) {
   }
   return result;
 }
+var rowGap = 4;
+function previews(rows, room) {
+  const heights = rows.map((row) => Math.max(...row.map((c) => c.full)));
+  const lines = rows.map((row) => row.map(() => 0));
+  let excess = heights.reduce((sum, h) => sum + h + rowGap, 0) - room;
+  for (const limit of [2, 1]) {
+    if (excess <= 0) break;
+    const key2 = limit === 2 ? "two" : "one";
+    const options = rows.map((row, i) => {
+      const height = Math.max(...row.map((c) => c[key2]));
+      return { i, height, saving: heights[i] - height };
+    }).sort((a, b) => b.saving - a.saving);
+    for (const { i, height, saving } of options) {
+      if (excess <= 0 || !saving) break;
+      heights[i] = height;
+      excess -= saving;
+      rows[i].forEach((card, j) => {
+        if (card.full > height) lines[i][j] = card.two <= height ? 2 : limit;
+      });
+    }
+  }
+  return lines;
+}
 
 // store.ts
 function record(c) {
@@ -1582,8 +1605,10 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "titleFocus");
     __publicField(this, "trackFocus", (e) => {
       const target2 = e.target;
-      if (target2.matches(".inline-title, .view-header-title")) this.titleFocus = target2;
-      else if (target2.closest(".cm-content")) this.titleFocus = void 0;
+      if (target2.matches(".inline-title, .view-header-title")) {
+        this.titleFocus = target2;
+        this.panel?.foldOutside(-1);
+      } else if (target2.closest(".cm-content")) this.titleFocus = void 0;
     });
     __publicField(this, "sources", /* @__PURE__ */ new Map());
     __publicField(this, "recovery", new Recovery());
@@ -2183,6 +2208,7 @@ var Margins = class extends import_obsidian.Plugin {
     this.track(this.path, before, after);
     if (!places.length) return;
     this.recovery.observe(this.path, places, after, before, u.changes);
+    this.panel?.foldOutside(u.state.selection.main.head);
     for (const [card, p] of this.highlights)
       if (p.lost) {
         const remaining = card.places.find((a) => !a.lost && a.path === this.path);
@@ -2198,6 +2224,7 @@ var Margins = class extends import_obsidian.Plugin {
   cursor(cm, pointer) {
     if (!this.panel || this.navigating || this.cm !== cm || !this.current()) return;
     const { head, empty, from, to } = cm.state.selection.main;
+    this.panel.foldOutside(head);
     if (this.pending) {
       if (pointer || !empty) {
         this.pending.candidate = place(this.path, cm.state.doc.toString(), from, to);
@@ -2278,21 +2305,25 @@ var Margins = class extends import_obsidian.Plugin {
     let pos = cm.state.selection.main.head;
     let y = cm.coordsAtPos(pos)?.top;
     if (y == null || y < box.top || y > box.bottom) {
-      pos = cm.posAtCoords({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) ?? cm.viewport.from;
+      const content = cm.contentDOM.getBoundingClientRect();
+      pos = cm.posAtCoords({ x: content.left + content.width / 2, y: box.top + box.height / 2 }) ?? cm.viewport.from;
       y = cm.coordsAtPos(pos)?.top;
     }
+    let pending = 0;
     const target2 = y, doc = cm.state.doc, selection = cm.state.selection;
     return () => {
       if (target2 == null) return;
+      cancelAnimationFrame(pending);
       let passes = 3;
       const adjust = () => {
         if (this.cm !== cm || cm.state.doc !== doc || !cm.state.selection.eq(selection) || !cm.dom.isConnected)
           return;
+        cm.requestMeasure();
         const rect = cm.coordsAtPos(pos);
         if (rect && Math.abs(rect.top - target2) > 1) cm.scrollDOM.scrollTop += rect.top - target2;
-        if (--passes) requestAnimationFrame(adjust);
+        if (--passes) pending = requestAnimationFrame(adjust);
       };
-      requestAnimationFrame(adjust);
+      adjust();
     };
   }
   show() {
@@ -2330,7 +2361,10 @@ var Margins = class extends import_obsidian.Plugin {
     this.selected = c;
     this.highlights.clear();
     this.origin = p ?? c?.places.filter((a) => a.path === this.path && !a.lost).sort(comparePlaces)[0];
-    if (c && this.origin && !this.origin.lost) this.highlights.set(c, this.origin);
+    if (c && this.origin && !this.origin.lost) {
+      this.panel?.foldOutside(this.origin.title ? -1 : this.origin.from);
+      this.highlights.set(c, this.origin);
+    }
     this.preview = void 0;
     this.panel?.active();
     this.repaint();
@@ -2563,6 +2597,7 @@ var Panel = class {
     __publicField(this, "parent");
     __publicField(this, "el");
     __publicField(this, "upper");
+    __publicField(this, "controls");
     __publicField(this, "list");
     __publicField(this, "stage");
     __publicField(this, "plus");
@@ -2573,29 +2608,34 @@ var Panel = class {
     __publicField(this, "partPlus");
     __publicField(this, "raf", 0);
     __publicField(this, "observer");
-    __publicField(this, "baseline", 0);
-    __publicField(this, "scroll", () => {
-      if (this.folder) return;
-      this.layout();
+    __publicField(this, "tail", 0);
+    __publicField(this, "releaseTail", () => {
+      if (this.tail) this.setHeight(this.tail);
     });
     this.host = host;
     this.cm = cm;
     this.parent = v.contentEl;
     this.parent.addClass("mm-split");
-    this.el = this.parent.createDiv("mm-panel");
-    this.el.style.width = host.width + "px";
+    const scroller = cm.scrollDOM;
+    scroller.style.setProperty("--mm-margin", getComputedStyle(scroller).paddingRight || "0px");
+    scroller.addClass("mm-scroll");
+    this.el = scroller.createDiv("mm-panel");
+    this.setWidth();
     const handle = this.el.createDiv("mm-handle");
     handle.onpointerdown = (e) => {
+      const restore = host.rememberViewport();
       handle.setPointerCapture(e.pointerId);
       handle.onpointermove = (event) => {
         host.width = Math.max(
           235,
           Math.min(
             this.parent.clientWidth * 0.65,
-            this.parent.getBoundingClientRect().right - event.clientX
+            scroller.getBoundingClientRect().left + scroller.clientWidth - event.clientX
           )
         );
-        this.el.style.width = host.width + "px";
+        this.setWidth();
+        restore();
+        this.positionRows();
       };
       handle.onlostpointercapture = () => {
         handle.onpointermove = null;
@@ -2608,7 +2648,9 @@ var Panel = class {
       (e) => {
         if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== "KeyZ" && e.key.toLowerCase() !== "z")
           return;
-        if (e.target.closest("input,textarea,[contenteditable=true],.cm-editor"))
+        if (e.target.closest(
+          "input,textarea,[contenteditable=true],.mm-card .cm-editor"
+        ))
           return;
         if (!host.book.undo.length && !host.removing.size) return;
         e.stopPropagation();
@@ -2641,7 +2683,8 @@ var Panel = class {
       original = host.selection();
       e.preventDefault();
     };
-    const tabs = this.el.createDiv("mm-tabs");
+    const controls = this.controls = this.el.createDiv("mm-controls");
+    const tabs = controls.createDiv("mm-tabs");
     for (const k of Object.keys(tabsLabels)) {
       const b = tabs.createEl("button", { text: tabsLabels[k] });
       b.onclick = () => {
@@ -2655,23 +2698,25 @@ var Panel = class {
       this.tabs.set(k, b);
     }
     action(tabs, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.toggle());
-    this.upper = this.el.createDiv("mm-upper");
+    this.upper = controls.createDiv("mm-upper");
     this.partPlus = action(
-      this.el,
+      controls,
       "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A\u043E \u0432\u0441\u0435\u0439 \u0447\u0430\u0441\u0442\u0438",
       "plus",
       () => this.addFolder()
     );
     this.partPlus.addClass("mm-part-plus");
-    this.undo = this.el.createDiv("mm-undo");
+    this.undo = controls.createDiv("mm-undo");
     this.undo.hidden = true;
-    this.message = this.el.createDiv("mm-prompt");
+    this.message = controls.createDiv("mm-prompt");
     this.list = this.el.createDiv("mm-list");
     this.stage = this.list.createDiv("mm-stage");
     this.observer = new ResizeObserver(() => this.layout());
     this.observer.observe(this.list);
     this.observer.observe(cm.scrollDOM);
-    cm.scrollDOM.addEventListener("scroll", this.scroll, { passive: true });
+    this.observer.observe(tabs);
+    this.observer.observe(cm.contentDOM);
+    scroller.addEventListener("scroll", this.releaseTail, { passive: true });
   }
   get folder() {
     const dirs = folders(this.host.path);
@@ -2691,8 +2736,33 @@ var Panel = class {
       });
     };
   }
+  setHeight(height) {
+    const scroller = this.cm.scrollDOM;
+    const bottom = Math.ceil(scroller.scrollTop + scroller.clientHeight);
+    this.tail = bottom > height ? height : 0;
+    this.el.style.height = Math.max(height, bottom) + "px";
+  }
+  setWidth() {
+    const scroller = this.cm.scrollDOM;
+    const width = Math.min(this.host.width, scroller.clientWidth * 0.65);
+    scroller.style.setProperty("--mm-width", width + "px");
+  }
+  foldOutside(pos) {
+    const doc = this.cm.state.doc;
+    const line = (at) => at < 0 ? -1 : doc.lineAt(Math.min(at, doc.length)).number;
+    for (const row of this.rows.values()) {
+      if (!row.open) continue;
+      const p = this.primary(row.c);
+      if (p && line(p.title ? -1 : p.boundary ?? p.from) === line(pos)) continue;
+      row.open = false;
+      this.layout();
+    }
+  }
   destroy() {
-    this.cm.scrollDOM.removeEventListener("scroll", this.scroll);
+    this.cm.scrollDOM.removeEventListener("scroll", this.releaseTail);
+    this.cm.scrollDOM.removeClass("mm-scroll");
+    this.cm.scrollDOM.style.removeProperty("--mm-width");
+    this.cm.scrollDOM.style.removeProperty("--mm-margin");
     cancelAnimationFrame(this.raf);
     this.observer.disconnect();
     for (const row of this.rows.values()) row.destroy();
@@ -2700,8 +2770,7 @@ var Panel = class {
     this.parent.removeClass("mm-split");
   }
   reset() {
-    this.baseline = 0;
-    this.list.scrollTop = 0;
+    if (this.folder) this.list.scrollTop = 0;
     this.host.placesOpen = false;
   }
   prompt() {
@@ -2768,6 +2837,10 @@ var Panel = class {
       \u0427\u0430\u0441\u0442\u044C: part
     };
     const cards = groups[h.kind];
+    const separate = h.kind === "\u0427\u0430\u0441\u0442\u044C" || !cards.length && h.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438";
+    const owner = separate ? this.controls : this.el;
+    if (this.list.parentElement !== owner) owner.append(this.list);
+    this.controls.toggleClass("mm-static-list", separate);
     this.list.toggleClass("mm-part", !!this.folder);
     this.el.toggleClass("mm-chapter", h.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438");
     this.plus.hidden = h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
@@ -2852,9 +2925,10 @@ var Panel = class {
   }
   reveal(c) {
     this.layout();
+    if (!c.folder) return;
     requestAnimationFrame(() => {
       const r = this.rows.get(c);
-      if (!r) return;
+      if (!r || !this.folder) return;
       const y = r.el.offsetTop;
       if (y < this.list.scrollTop || y + r.el.offsetHeight > this.list.scrollTop + this.list.clientHeight)
         this.list.scrollTop = Math.max(0, y - 16);
@@ -2864,80 +2938,101 @@ var Panel = class {
     if (this.raf) return;
     this.raf = requestAnimationFrame(() => {
       this.raf = 0;
-      if (!this.el.isConnected) return;
-      if (this.host.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") {
-        const pos = this.cm.state.selection.main.head;
-        const rect = this.cm.coordsAtPos(pos);
-        const box = this.el.getBoundingClientRect();
-        const viewport = this.cm.scrollDOM.getBoundingClientRect();
-        const y = rect ? (rect.top + rect.bottom) / 2 : this.cm.documentTop + this.cm.lineBlockAt(pos).top + this.cm.defaultLineHeight / 2;
-        this.plus.hidden = y < Math.max(viewport.top, box.top) || y > Math.min(viewport.bottom, box.bottom);
-        this.plus.style.top = y - box.top + "px";
-      }
-      if (this.folder) {
-        this.stage.style.height = "";
-        for (const row of this.rows.values()) row.el.removeAttribute("style");
-        return;
-      }
-      const cm = this.cm, top = this.list.getBoundingClientRect().top;
-      const base = cm.documentTop - top;
-      const inset = top - cm.scrollDOM.getBoundingClientRect().top;
-      const visibleHeight = this.list.clientHeight;
-      const width = Math.max(1, this.stage.clientWidth - 18);
-      const items = Array.from(this.rows, ([c, row]) => {
-        const p = this.primary(c);
-        let y = Infinity;
-        let line = null;
-        const at = p?.lost ? p.boundary : p?.from;
-        if (p && at !== void 0 && at <= cm.state.doc.length) {
-          if (p.title) {
-            line = -1;
-            const inline = cm.scrollDOM.querySelector(".inline-title");
-            y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : 6 - cm.scrollDOM.scrollTop;
-          } else {
-            line = cm.state.doc.lineAt(at).number;
-            const rect = cm.coordsAtPos(at);
-            y = rect ? rect.top - top : base + cm.lineBlockAt(at).top;
-          }
-        }
-        return {
-          row,
-          y,
-          line,
-          at: line === null ? Infinity : p?.title ? -1 : at ?? Infinity
-        };
-      }).sort((a, b) => a.at - b.at);
-      const rows = bands(
-        items,
-        width,
-        Math.max(240, cm.defaultCharacterWidth * 26),
-        cm.defaultLineHeight * 0.45
-      );
-      for (const band of rows) {
-        const w = (width + 8) / band.columns - 8;
-        band.items.forEach(({ row }, i) => {
-          row.el.style.left = 9 + i * (w + 8) + "px";
-          row.el.style.width = w + "px";
-        });
-      }
-      const heights = rows.map(
-        (b) => b.items.reduce((height, item) => Math.max(height, item.row.el.offsetHeight), 0)
-      );
-      const delta = this.list.scrollTop - this.baseline;
-      const first = rows[0]?.items[0].y ?? 0;
-      this.baseline = Math.ceil(Math.max(0, -first));
-      let end = -Infinity;
-      rows.forEach((band, i) => {
-        let y = band.items[0].y;
-        if (y < 6 && y + inset >= 0) y = 6;
-        else if (y + inset < 0) y += inset;
-        const offset = Math.round(Math.max(end, Number.isFinite(y) ? y : 10));
-        for (const { row } of band.items) row.el.style.top = offset + this.baseline + "px";
-        end = offset + heights[i] + 8;
-      });
-      this.stage.style.height = this.baseline + Math.max(visibleHeight, Number.isFinite(end) ? end : 0) + "px";
-      this.list.scrollTop = this.baseline + delta;
+      this.positionRows();
     });
+  }
+  positionRows() {
+    if (!this.el.isConnected) return;
+    this.setWidth();
+    const cm = this.cm, scroller = cm.scrollDOM;
+    const viewport = scroller.clientHeight;
+    this.el.style.setProperty("--mm-viewport", viewport + "px");
+    const style = getComputedStyle(scroller);
+    this.controls.style.top = -(parseFloat(style.paddingTop) || 0) + "px";
+    const contentHeight = cm.contentHeight;
+    const top = this.el.getBoundingClientRect().top;
+    const base = cm.documentTop - top;
+    const height = Math.max(viewport, base + contentHeight + (parseFloat(style.paddingBottom) || 0));
+    if (this.host.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") {
+      const pos = cm.state.selection.main.head;
+      const rect = cm.coordsAtPos(pos);
+      this.plus.hidden = !rect;
+      if (rect) this.plus.style.top = (rect.top + rect.bottom) / 2 - top + "px";
+    }
+    if (this.list.parentElement === this.controls) {
+      this.setHeight(height);
+      this.stage.style.height = "";
+      return;
+    }
+    const inset = this.controls.firstElementChild.offsetHeight + 6;
+    const width = Math.max(1, this.stage.clientWidth - 18);
+    const items = Array.from(this.rows, ([c, row]) => {
+      const p = this.primary(c);
+      let y = Infinity;
+      let line = null;
+      const at = p?.lost ? p.boundary : p?.from;
+      if (p && at !== void 0 && at <= cm.state.doc.length) {
+        if (p.title) {
+          line = -1;
+          const inline = cm.scrollDOM.querySelector(".inline-title");
+          y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : inset;
+        } else {
+          line = cm.state.doc.lineAt(at).number;
+          const rect = cm.coordsAtPos(at);
+          const blockTop = base + cm.lineBlockAt(at).top;
+          if (rect) row.lineOffset = rect.top - top - blockTop;
+          y = blockTop + row.lineOffset;
+        }
+      }
+      return {
+        row,
+        y,
+        line,
+        at: line === null ? Infinity : p?.title ? -1 : at ?? Infinity
+      };
+    }).sort((a, b) => a.at - b.at);
+    const rows = bands(
+      items,
+      width,
+      Math.max(240, cm.defaultCharacterWidth * 26),
+      cm.defaultLineHeight * 0.45
+    );
+    for (const band of rows) {
+      const w = (width + 8) / band.columns - 8;
+      band.items.forEach(({ row }, i) => {
+        row.el.style.left = 9 + i * (w + 8) + "px";
+        if (row.el.style.width !== w + "px") {
+          row.el.style.width = w + "px";
+          row.sizeInput();
+        }
+      });
+    }
+    const sizes = rows.map((b) => b.items.map((item) => item.row.measure()));
+    let end = inset;
+    for (let i = 0; i < rows.length; ) {
+      const first = rows[i].items[0];
+      let next = i + 1;
+      while (next < rows.length && rows[next].items[0].line === first.line && Math.abs(rows[next].items[0].y - first.y) <= cm.defaultLineHeight * 0.45)
+        next++;
+      end = Math.max(end, Number.isFinite(first.y) ? first.y : inset);
+      const room = Math.min(
+        viewport - inset,
+        Math.min(height, rows[next]?.items[0].y ?? Infinity) - end
+      );
+      const limits = previews(sizes.slice(i, next), room);
+      const start = i;
+      for (; i < next; i++) {
+        let tallest = 0;
+        rows[i].items.forEach(({ row }, j) => {
+          row.el.style.top = end + "px";
+          const shown = row.preview(limits[i - start][j]);
+          const size = sizes[i][j];
+          tallest = Math.max(tallest, shown === 1 ? size.one : shown === 2 ? size.two : size.full);
+        });
+        end += tallest + rowGap;
+      }
+    }
+    this.setHeight(Math.max(height, end));
   }
 };
 var Row = class {
@@ -2952,6 +3047,8 @@ var Row = class {
     __publicField(this, "other");
     __publicField(this, "count");
     __publicField(this, "expand");
+    __publicField(this, "open", false);
+    __publicField(this, "lineOffset", 0);
     __publicField(this, "input");
     __publicField(this, "component");
     __publicField(this, "last");
@@ -2980,6 +3077,12 @@ var Row = class {
         }
       });
     } else {
+      this.expand = action(head, "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "chevron-right", () => {
+        this.open = !this.open;
+        h.choose(c, panel.primary(c));
+        panel.layout();
+      });
+      this.expand.hidden = true;
       this.title.onclick = (e) => {
         e.stopPropagation();
         const p = panel.primary(c);
@@ -3032,6 +3135,33 @@ var Row = class {
         this.edit(offset);
       }
     };
+  }
+  measure() {
+    const chrome = this.el.offsetHeight - this.body.offsetHeight;
+    const full = chrome + Math.max(this.body.offsetHeight, this.body.scrollHeight);
+    const style = getComputedStyle(this.body);
+    const line = parseFloat(style.lineHeight) || 20;
+    const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const cap = (n) => {
+      const clipped = chrome + Math.round(line * n + pad);
+      return this.input || clipped >= full - 1 ? full : clipped;
+    };
+    return { full, two: cap(2), one: cap(1) };
+  }
+  preview(lines) {
+    const button = this.expand;
+    if (!lines && !this.input) this.open = false;
+    const visible = this.open ? 0 : lines;
+    button.hidden = !lines;
+    if (lines && button.getAttribute("aria-expanded") !== String(this.open)) {
+      button.setAttribute("aria-expanded", String(this.open));
+      button.title = this.open ? "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443" : "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443";
+      button.setAttribute("aria-label", button.title);
+      (0, import_obsidian.setIcon)(button, this.open ? "chevron-down" : "chevron-right");
+    }
+    this.body.style.maxHeight = visible ? "calc(" + visible + "lh + 8px)" : "";
+    this.body.toggleClass("mm-preview", !!visible);
+    return visible;
   }
   collapse(value) {
     this.el.toggleClass("mm-collapsed", value);
@@ -3101,6 +3231,10 @@ var Row = class {
     if (h.selected !== c || !h.highlights.has(c)) h.choose(c, panel.primary(c));
     if (this.input) return;
     if (c.folder) this.collapse(false);
+    else {
+      this.body.style.maxHeight = "";
+      this.body.removeClass("mm-preview");
+    }
     this.component?.unload();
     this.body.empty();
     this.last = void 0;
@@ -3109,15 +3243,11 @@ var Row = class {
       attr: { rows: "1", placeholder: "\u041D\u0430\u043F\u0438\u0448\u0438 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443\u2026" }
     });
     input.value = c.text;
-    const size = () => {
-      input.style.height = "auto";
-      input.style.height = input.scrollHeight + 2 + "px";
-      panel.layout();
-    };
     input.oninput = () => {
       const value = c.text.includes("\r\n") ? input.value.replace(/\n/g, "\r\n") : input.value;
       h.book.edit(c, value);
-      size();
+      this.sizeInput();
+      panel.layout();
     };
     input.onblur = () => {
       c.editing = false;
@@ -3135,7 +3265,13 @@ var Row = class {
     };
     input.focus({ preventScroll: true });
     if (offset != null) input.setSelectionRange(offset, offset);
-    size();
+    this.sizeInput();
+    panel.layout();
+  }
+  sizeInput() {
+    if (!this.input) return;
+    this.input.style.height = "auto";
+    this.input.style.height = this.input.scrollHeight + 2 + "px";
   }
   destroy() {
     this.component?.unload();

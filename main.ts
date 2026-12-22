@@ -22,7 +22,7 @@ import { StateEffect } from '@codemirror/state'
 import { place, titlePlace, resolve, stamp, wordRanges, type Place } from './anchors.ts'
 import { Journal, type Index } from './journal.ts'
 import { Recovery } from './recovery.ts'
-import { bands } from './layout.ts'
+import { bands, previews, rowGap } from './layout.ts'
 import { Notebook, type Card, type Kind } from './store.ts'
 
 import { folders, leaf, parent, renamed, ROOT, stem, SUFFIX, under } from './mirror.ts'
@@ -126,8 +126,10 @@ export default class Margins extends Plugin {
   private titleFocus?: HTMLElement
   private trackFocus = (e: FocusEvent) => {
     const target = e.target as HTMLElement
-    if (target.matches('.inline-title, .view-header-title')) this.titleFocus = target
-    else if (target.closest('.cm-content')) this.titleFocus = undefined
+    if (target.matches('.inline-title, .view-header-title')) {
+      this.titleFocus = target
+      this.panel?.foldOutside(-1)
+    } else if (target.closest('.cm-content')) this.titleFocus = undefined
   }
   private inTitle() {
     const container = this.view?.containerEl
@@ -874,6 +876,7 @@ export default class Margins extends Plugin {
     this.track(this.path, before, after)
     if (!places.length) return
     this.recovery.observe(this.path, places, after, before, u.changes)
+    this.panel?.foldOutside(u.state.selection.main.head)
     for (const [card, p] of this.highlights)
       if (p.lost) {
         const remaining = card.places.find((a) => !a.lost && a.path === this.path)
@@ -889,6 +892,7 @@ export default class Margins extends Plugin {
   cursor(cm: EditorView, pointer: boolean) {
     if (!this.panel || this.navigating || this.cm !== cm || !this.current()) return
     const { head, empty, from, to } = cm.state.selection.main
+    this.panel.foldOutside(head)
     if (this.pending) {
       if (pointer || !empty) {
         this.pending.candidate = place(this.path, cm.state.doc.toString(), from, to)
@@ -978,16 +982,19 @@ export default class Margins extends Plugin {
     let pos = cm.state.selection.main.head
     let y = cm.coordsAtPos(pos)?.top
     if (y == null || y < box.top || y > box.bottom) {
+      const content = cm.contentDOM.getBoundingClientRect()
       pos =
-        cm.posAtCoords({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) ??
+        cm.posAtCoords({ x: content.left + content.width / 2, y: box.top + box.height / 2 }) ??
         cm.viewport.from
       y = cm.coordsAtPos(pos)?.top
     }
+    let pending = 0
     const target = y,
       doc = cm.state.doc,
       selection = cm.state.selection
     return () => {
       if (target == null) return
+      cancelAnimationFrame(pending)
       let passes = 3
       const adjust = () => {
         if (
@@ -997,11 +1004,13 @@ export default class Margins extends Plugin {
           !cm.dom.isConnected
         )
           return
+        // Let CodeMirror finish wrapping and adjust its own scroll anchor first.
+        cm.requestMeasure()
         const rect = cm.coordsAtPos(pos)
         if (rect && Math.abs(rect.top - target) > 1) cm.scrollDOM.scrollTop += rect.top - target
-        if (--passes) requestAnimationFrame(adjust)
+        if (--passes) pending = requestAnimationFrame(adjust)
       }
-      requestAnimationFrame(adjust)
+      adjust()
     }
   }
   show() {
@@ -1041,7 +1050,10 @@ export default class Margins extends Plugin {
     this.highlights.clear()
     this.origin =
       p ?? c?.places.filter((a) => a.path === this.path && !a.lost).sort(comparePlaces)[0]
-    if (c && this.origin && !this.origin.lost) this.highlights.set(c, this.origin)
+    if (c && this.origin && !this.origin.lost) {
+      this.panel?.foldOutside(this.origin.title ? -1 : this.origin.from)
+      this.highlights.set(c, this.origin)
+    }
     this.preview = undefined
     this.panel?.active()
     this.repaint()
@@ -1306,6 +1318,7 @@ class Panel {
   parent: HTMLElement
   el: HTMLElement
   upper: HTMLElement
+  controls: HTMLElement
   list: HTMLElement
   stage: HTMLElement
   plus: HTMLButtonElement
@@ -1325,20 +1338,28 @@ class Panel {
     this.cm = cm
     this.parent = v.contentEl
     this.parent.addClass('mm-split')
-    this.el = this.parent.createDiv('mm-panel')
-    this.el.style.width = host.width + 'px'
+    // The cards are siblings of the manuscript inside its native scroller.
+    // CodeMirror owns the content DOM. Never insert anything into that DOM.
+    const scroller = cm.scrollDOM
+    scroller.style.setProperty('--mm-margin', getComputedStyle(scroller).paddingRight || '0px')
+    scroller.addClass('mm-scroll')
+    this.el = scroller.createDiv('mm-panel')
+    this.setWidth()
     const handle = this.el.createDiv('mm-handle')
     handle.onpointerdown = (e) => {
+      const restore = host.rememberViewport()
       handle.setPointerCapture(e.pointerId)
       handle.onpointermove = (event) => {
         host.width = Math.max(
           235,
           Math.min(
             this.parent.clientWidth * 0.65,
-            this.parent.getBoundingClientRect().right - event.clientX,
+            scroller.getBoundingClientRect().left + scroller.clientWidth - event.clientX,
           ),
         )
-        this.el.style.width = host.width + 'px'
+        this.setWidth()
+        restore()
+        this.positionRows()
       }
       handle.onlostpointercapture = () => {
         handle.onpointermove = null
@@ -1356,7 +1377,11 @@ class Panel {
           (e.code !== 'KeyZ' && e.key.toLowerCase() !== 'z')
         )
           return
-        if ((e.target as HTMLElement).closest('input,textarea,[contenteditable=true],.cm-editor'))
+        if (
+          (e.target as HTMLElement).closest(
+            'input,textarea,[contenteditable=true],.mm-card .cm-editor',
+          )
+        )
           return
         if (!host.book.undo.length && !host.removing.size) return
         e.stopPropagation()
@@ -1395,7 +1420,8 @@ class Panel {
       original = host.selection()
       e.preventDefault()
     }
-    const tabs = this.el.createDiv('mm-tabs')
+    const controls = (this.controls = this.el.createDiv('mm-controls'))
+    const tabs = controls.createDiv('mm-tabs')
     for (const k of Object.keys(tabsLabels) as Tab[]) {
       const b = tabs.createEl('button', { text: tabsLabels[k] })
       b.onclick = () => {
@@ -1409,20 +1435,22 @@ class Panel {
       this.tabs.set(k, b)
     }
     action(tabs, 'Свернуть панель', 'panel-right-close', () => host.toggle())
-    this.upper = this.el.createDiv('mm-upper')
-    this.partPlus = action(this.el, 'Добавить подклейку ко всей части', 'plus', () =>
+    this.upper = controls.createDiv('mm-upper')
+    this.partPlus = action(controls, 'Добавить подклейку ко всей части', 'plus', () =>
       this.addFolder(),
     )
     this.partPlus.addClass('mm-part-plus')
-    this.undo = this.el.createDiv('mm-undo')
+    this.undo = controls.createDiv('mm-undo')
     this.undo.hidden = true
-    this.message = this.el.createDiv('mm-prompt')
+    this.message = controls.createDiv('mm-prompt')
     this.list = this.el.createDiv('mm-list')
     this.stage = this.list.createDiv('mm-stage')
     this.observer = new ResizeObserver(() => this.layout())
     this.observer.observe(this.list)
     this.observer.observe(cm.scrollDOM)
-    cm.scrollDOM.addEventListener('scroll', this.scroll, { passive: true })
+    this.observer.observe(tabs)
+    this.observer.observe(cm.contentDOM)
+    scroller.addEventListener('scroll', this.releaseTail, { passive: true })
   }
   showUndo() {
     this.undo.empty()
@@ -1438,13 +1466,39 @@ class Panel {
       })
     }
   }
-  private baseline = 0
-  scroll = () => {
-    if (this.folder) return
-    this.layout()
+  private tail = 0
+  private releaseTail = () => {
+    if (this.tail) this.setHeight(this.tail)
+  }
+  private setHeight(height: number) {
+    // When the last note shrinks under the reader, avoid clamping scrollTop.
+    // Release only the space the reader has already scrolled back past.
+    const scroller = this.cm.scrollDOM
+    const bottom = Math.ceil(scroller.scrollTop + scroller.clientHeight)
+    this.tail = bottom > height ? height : 0
+    this.el.style.height = Math.max(height, bottom) + 'px'
+  }
+  private setWidth() {
+    const scroller = this.cm.scrollDOM
+    const width = Math.min(this.host.width, scroller.clientWidth * 0.65)
+    scroller.style.setProperty('--mm-width', width + 'px')
+  }
+  foldOutside(pos: number) {
+    const doc = this.cm.state.doc
+    const line = (at: number) => (at < 0 ? -1 : doc.lineAt(Math.min(at, doc.length)).number)
+    for (const row of this.rows.values()) {
+      if (!row.open) continue
+      const p = this.primary(row.c)
+      if (p && line(p.title ? -1 : (p.boundary ?? p.from)) === line(pos)) continue
+      row.open = false
+      this.layout()
+    }
   }
   destroy() {
-    this.cm.scrollDOM.removeEventListener('scroll', this.scroll)
+    this.cm.scrollDOM.removeEventListener('scroll', this.releaseTail)
+    this.cm.scrollDOM.removeClass('mm-scroll')
+    this.cm.scrollDOM.style.removeProperty('--mm-width')
+    this.cm.scrollDOM.style.removeProperty('--mm-margin')
     cancelAnimationFrame(this.raf)
     this.observer.disconnect()
     for (const row of this.rows.values()) row.destroy()
@@ -1452,8 +1506,7 @@ class Panel {
     this.parent.removeClass('mm-split')
   }
   reset() {
-    this.baseline = 0
-    this.list.scrollTop = 0
+    if (this.folder) this.list.scrollTop = 0
     this.host.placesOpen = false
   }
   prompt() {
@@ -1539,6 +1592,10 @@ class Panel {
       Часть: part,
     }
     const cards = groups[h.kind]
+    const separate = h.kind === 'Часть' || (!cards.length && h.kind === 'Запчасти')
+    const owner = separate ? this.controls : this.el
+    if (this.list.parentElement !== owner) owner.append(this.list)
+    this.controls.toggleClass('mm-static-list', separate)
     this.list.toggleClass('mm-part', !!this.folder)
     this.el.toggleClass('mm-chapter', h.kind === 'Подклейки')
     this.plus.hidden = h.kind !== 'Подклейки'
@@ -1629,9 +1686,11 @@ class Panel {
   }
   reveal(c: Card) {
     this.layout()
+    // Cursor navigation must never move the manuscript to reveal a card.
+    if (!c.folder) return
     requestAnimationFrame(() => {
       const r = this.rows.get(c)
-      if (!r) return
+      if (!r || !this.folder) return
       const y = r.el.offsetTop
       if (
         y < this.list.scrollTop ||
@@ -1644,92 +1703,110 @@ class Panel {
     if (this.raf) return
     this.raf = requestAnimationFrame(() => {
       this.raf = 0
-      if (!this.el.isConnected) return
-      if (this.host.kind === 'Подклейки') {
-        const pos = this.cm.state.selection.main.head
-        const rect = this.cm.coordsAtPos(pos)
-        const box = this.el.getBoundingClientRect()
-        const viewport = this.cm.scrollDOM.getBoundingClientRect()
-        const y = rect
-          ? (rect.top + rect.bottom) / 2
-          : this.cm.documentTop + this.cm.lineBlockAt(pos).top + this.cm.defaultLineHeight / 2
-        this.plus.hidden =
-          y < Math.max(viewport.top, box.top) || y > Math.min(viewport.bottom, box.bottom)
-        this.plus.style.top = y - box.top + 'px'
-      }
-      if (this.folder) {
-        this.stage.style.height = ''
-        for (const row of this.rows.values()) row.el.removeAttribute('style')
-        return
-      }
-      const cm = this.cm,
-        top = this.list.getBoundingClientRect().top
-      const base = cm.documentTop - top
-      const inset = top - cm.scrollDOM.getBoundingClientRect().top
-      const visibleHeight = this.list.clientHeight
-      const width = Math.max(1, this.stage.clientWidth - 18)
-      const items = Array.from(this.rows, ([c, row]) => {
-        const p = this.primary(c)
-        let y = Infinity
-        let line: number | null = null
-        const at = p?.lost ? p.boundary : p?.from
-        if (p && at !== undefined && at <= cm.state.doc.length) {
-          if (p.title) {
-            line = -1
-            const inline = cm.scrollDOM.querySelector<HTMLElement>('.inline-title')
-            y = inline?.getClientRects().length
-              ? inline.getBoundingClientRect().top - top
-              : 6 - cm.scrollDOM.scrollTop
-          } else {
-            line = cm.state.doc.lineAt(at).number
-            const rect = cm.coordsAtPos(at)
-            y = rect ? rect.top - top : base + cm.lineBlockAt(at).top
-          }
-        }
-        return {
-          row,
-          y,
-          line,
-          at: line === null ? Infinity : p?.title ? -1 : (at ?? Infinity),
-        }
-      }).sort((a, b) => a.at - b.at)
-      const rows = bands(
-        items,
-        width,
-        Math.max(240, cm.defaultCharacterWidth * 26),
-        cm.defaultLineHeight * 0.45,
-      )
-      // Assign widths first. Measure wrapped text at the new width before
-      // positioning later rows, even during a drag or while typing.
-      for (const band of rows) {
-        const w = (width + 8) / band.columns - 8
-        band.items.forEach(({ row }, i) => {
-          row.el.style.left = 9 + i * (w + 8) + 'px'
-          row.el.style.width = w + 'px'
-        })
-      }
-      const heights = rows.map((b) =>
-        b.items.reduce((height, item) => Math.max(height, item.row.el.offsetHeight), 0),
-      )
-      // A negative CSS top would put cards out of reach of the scrollbar.
-      // Translate the stage and scroll by the same amount to keep alignment.
-      const delta = this.list.scrollTop - this.baseline
-      const first = rows[0]?.items[0].y ?? 0
-      this.baseline = Math.ceil(Math.max(0, -first))
-      let end = -Infinity
-      rows.forEach((band, i) => {
-        let y = band.items[0].y
-        if (y < 6 && y + inset >= 0) y = 6
-        else if (y + inset < 0) y += inset
-        // Keep above-viewport cards reachable when a place moves or the panel shrinks.
-        const offset = Math.round(Math.max(end, Number.isFinite(y) ? y : 10))
-        for (const { row } of band.items) row.el.style.top = offset + this.baseline + 'px'
-        end = offset + heights[i] + 8
-      })
-      this.stage.style.height =
-        this.baseline + Math.max(visibleHeight, Number.isFinite(end) ? end : 0) + 'px'
-      this.list.scrollTop = this.baseline + delta
+      this.positionRows()
     })
+  }
+  private positionRows() {
+    if (!this.el.isConnected) return
+    this.setWidth()
+    const cm = this.cm,
+      scroller = cm.scrollDOM
+    const viewport = scroller.clientHeight
+    this.el.style.setProperty('--mm-viewport', viewport + 'px')
+    const style = getComputedStyle(scroller)
+    this.controls.style.top = -(parseFloat(style.paddingTop) || 0) + 'px'
+    const contentHeight = cm.contentHeight
+    const top = this.el.getBoundingClientRect().top
+    const base = cm.documentTop - top
+    const height = Math.max(viewport, base + contentHeight + (parseFloat(style.paddingBottom) || 0))
+    if (this.host.kind === 'Подклейки') {
+      const pos = cm.state.selection.main.head
+      const rect = cm.coordsAtPos(pos)
+      this.plus.hidden = !rect
+      if (rect) this.plus.style.top = (rect.top + rect.bottom) / 2 - top + 'px'
+    }
+    if (this.list.parentElement === this.controls) {
+      this.setHeight(height)
+      this.stage.style.height = ''
+      return
+    }
+    const inset = (this.controls.firstElementChild as HTMLElement).offsetHeight + 6
+    const width = Math.max(1, this.stage.clientWidth - 18)
+    const items = Array.from(this.rows, ([c, row]) => {
+      const p = this.primary(c)
+      let y = Infinity
+      let line: number | null = null
+      const at = p?.lost ? p.boundary : p?.from
+      if (p && at !== undefined && at <= cm.state.doc.length) {
+        if (p.title) {
+          line = -1
+          const inline = cm.scrollDOM.querySelector<HTMLElement>('.inline-title')
+          y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : inset
+        } else {
+          line = cm.state.doc.lineAt(at).number
+          const rect = cm.coordsAtPos(at)
+          const blockTop = base + cm.lineBlockAt(at).top
+          if (rect) row.lineOffset = rect.top - top - blockTop
+          y = blockTop + row.lineOffset
+        }
+      }
+      return {
+        row,
+        y,
+        line,
+        at: line === null ? Infinity : p?.title ? -1 : (at ?? Infinity),
+      }
+    }).sort((a, b) => a.at - b.at)
+    const rows = bands(
+      items,
+      width,
+      Math.max(240, cm.defaultCharacterWidth * 26),
+      cm.defaultLineHeight * 0.45,
+    )
+    // Assign widths first. Measure wrapped text at the new width before
+    // positioning later rows, even during a drag or while typing.
+    for (const band of rows) {
+      const w = (width + 8) / band.columns - 8
+      band.items.forEach(({ row }, i) => {
+        row.el.style.left = 9 + i * (w + 8) + 'px'
+        if (row.el.style.width !== w + 'px') {
+          row.el.style.width = w + 'px'
+          row.sizeInput()
+        }
+      })
+    }
+    const sizes = rows.map((b) => b.items.map((item) => item.row.measure()))
+    // Positions are relative to the document, never the moving viewport.
+    // All wrapped rows at one anchor compete for the same vertical space.
+    let end = inset
+    for (let i = 0; i < rows.length; ) {
+      const first = rows[i].items[0]
+      let next = i + 1
+      while (
+        next < rows.length &&
+        rows[next].items[0].line === first.line &&
+        Math.abs(rows[next].items[0].y - first.y) <= cm.defaultLineHeight * 0.45
+      )
+        next++
+      end = Math.max(end, Number.isFinite(first.y) ? first.y : inset)
+      const room = Math.min(
+        viewport - inset,
+        Math.min(height, rows[next]?.items[0].y ?? Infinity) - end,
+      )
+      const limits = previews(sizes.slice(i, next), room)
+      const start = i
+      for (; i < next; i++) {
+        let tallest = 0
+        rows[i].items.forEach(({ row }, j) => {
+          row.el.style.top = end + 'px'
+          const shown = row.preview(limits[i - start][j])
+          const size = sizes[i][j]
+          tallest = Math.max(tallest, shown === 1 ? size.one : shown === 2 ? size.two : size.full)
+        })
+        end += tallest + rowGap
+      }
+    }
+    this.setHeight(Math.max(height, end))
   }
 }
 
@@ -1744,6 +1821,8 @@ class Row {
   other?: HTMLButtonElement
   count?: HTMLElement
   expand?: HTMLButtonElement
+  open = false
+  lineOffset = 0
   input?: HTMLTextAreaElement
   component?: Component
   last?: string
@@ -1770,6 +1849,12 @@ class Row {
         }
       })
     } else {
+      this.expand = action(head, 'Развернуть подклейку', 'chevron-right', () => {
+        this.open = !this.open
+        h.choose(c, panel.primary(c))
+        panel.layout()
+      })
+      this.expand.hidden = true
       this.title.onclick = (e) => {
         e.stopPropagation()
         const p = panel.primary(c)
@@ -1826,6 +1911,34 @@ class Row {
         this.edit(offset)
       }
     }
+  }
+  measure() {
+    // Overflow remains measurable even when only the first lines are visible.
+    const chrome = this.el.offsetHeight - this.body.offsetHeight
+    const full = chrome + Math.max(this.body.offsetHeight, this.body.scrollHeight)
+    const style = getComputedStyle(this.body)
+    const line = parseFloat(style.lineHeight) || 20
+    const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    const cap = (n: number) => {
+      const clipped = chrome + Math.round(line * n + pad)
+      return this.input || clipped >= full - 1 ? full : clipped
+    }
+    return { full, two: cap(2), one: cap(1) }
+  }
+  preview(lines: number) {
+    const button = this.expand!
+    if (!lines && !this.input) this.open = false
+    const visible = this.open ? 0 : lines
+    button.hidden = !lines
+    if (lines && button.getAttribute('aria-expanded') !== String(this.open)) {
+      button.setAttribute('aria-expanded', String(this.open))
+      button.title = this.open ? 'Свернуть подклейку' : 'Развернуть подклейку'
+      button.setAttribute('aria-label', button.title)
+      setIcon(button, this.open ? 'chevron-down' : 'chevron-right')
+    }
+    this.body.style.maxHeight = visible ? 'calc(' + visible + 'lh + 8px)' : ''
+    this.body.toggleClass('mm-preview', !!visible)
+    return visible
   }
   collapse(value: boolean) {
     this.el.toggleClass('mm-collapsed', value)
@@ -1897,6 +2010,10 @@ class Row {
     if (h.selected !== c || !h.highlights.has(c)) h.choose(c, panel.primary(c))
     if (this.input) return
     if (c.folder) this.collapse(false)
+    else {
+      this.body.style.maxHeight = ''
+      this.body.removeClass('mm-preview')
+    }
     this.component?.unload()
     this.body.empty()
     this.last = undefined
@@ -1905,15 +2022,11 @@ class Row {
       attr: { rows: '1', placeholder: 'Напиши подклейку…' },
     }))
     input.value = c.text
-    const size = () => {
-      input.style.height = 'auto'
-      input.style.height = input.scrollHeight + 2 + 'px'
-      panel.layout()
-    }
     input.oninput = () => {
       const value = c.text.includes('\r\n') ? input.value.replace(/\n/g, '\r\n') : input.value
       h.book.edit(c, value)
-      size()
+      this.sizeInput()
+      panel.layout()
     }
     input.onblur = () => {
       c.editing = false
@@ -1931,7 +2044,13 @@ class Row {
     }
     input.focus({ preventScroll: true })
     if (offset != null) input.setSelectionRange(offset, offset)
-    size()
+    this.sizeInput()
+    panel.layout()
+  }
+  sizeInput() {
+    if (!this.input) return
+    this.input.style.height = 'auto'
+    this.input.style.height = this.input.scrollHeight + 2 + 'px'
   }
   destroy() {
     this.component?.unload()
