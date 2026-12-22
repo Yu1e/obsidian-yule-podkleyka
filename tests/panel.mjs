@@ -258,7 +258,7 @@ test('A и B. Панель, контекст, переход, подсветка
   const get = () => h.panel.rows.get(card)
   assert.deepEqual(
     [...h.panel.tabs.values()].map((b) => b.textContent),
-    ['Подклейки главы (2)', 'Запчасти (1)', 'Подклейки КО всей части (1)'],
+    ['Подклейки главы (2)', 'Запчасти (1)', 'Подклейки к этой части (1)'],
   )
   assert.deepEqual([...h.panel.rows.keys()], [card, single])
   assert.ok(h.panel.rows.get(single).other.disabled)

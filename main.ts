@@ -31,7 +31,7 @@ type Tab = Kind | 'Часть'
 const tabsLabels = {
   Подклейки: 'Подклейки главы',
   Запчасти: 'Запчасти',
-  Часть: 'Подклейки КО всей части',
+  Часть: 'Подклейки к этой части',
 }
 const order = new Intl.Collator('ru', { numeric: true })
 function comparePlaces(a: Place, b: Place) {
@@ -1436,7 +1436,7 @@ class Panel {
     }
     action(tabs, 'Свернуть панель', 'panel-right-close', () => host.toggle())
     this.upper = controls.createDiv('mm-upper')
-    this.partPlus = action(controls, 'Добавить подклейку ко всей части', 'plus', () =>
+    this.partPlus = action(controls, 'Добавить подклейку к этой части', 'plus', () =>
       this.addFolder(),
     )
     this.partPlus.addClass('mm-part-plus')
@@ -1618,7 +1618,7 @@ class Panel {
         text:
           h.kind === 'Часть'
             ? this.folder
-              ? 'Нажми «+», чтобы добавить подклейку ко всей части.'
+              ? 'Нажми «+», чтобы добавить подклейку к этой части.'
               : 'У главы нет каталога части.'
             : 'Выдели текст и вызови команду для запчастей.',
       })
