@@ -1,0 +1,67 @@
+name: Publish yule-podkleyka 0.4.4
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.4.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'cd5693106d87c22ebf3eb3b1239e51aae84bdb19'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cd5693106d87c22ebf3eb3b1239e51aae84bdb19
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cd5693106d87c22ebf3eb3b1239e51aae84bdb19
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          351cd234d8f53510d8e64faf63ec6cbe1eaa75def1b8c98c8820dd2641ecc6cc  main.js
+          1ce7afdf12ae6a47e084191637a5a205dc2c29e2630c1dd20230947c17aa651f  manifest.json
+          8b6c0408df1a794d001fdb254bf8417a48dc79c9f7cdf382dcad3663c39e8c29  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.4.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.4.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.4.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          Подклейки главы и запчасти прокручиваются вместе с рукописью. Крутить колёсико можно и над текстом, и над панелью. Интервалы между абзацами сохраняются.
+
+          - Если до следующей привязки мало места, видны одна или две первые строки подклейки. Нажми стрелку, чтобы прочесть всё. При переходе в другой абзац подклейка снова свернётся.
+          - При изменении ширины панели карточки к одной строке выстраиваются в один или несколько рядов. Когда места хватает, они показываются целиком. Плагин удерживает на той же высоте строку с курсором или место в центре экрана, если курсор вне поля зрения.
+          - Текст подклеек масштабируется вместе с рукописью. Кегль составляет 85% от основного. Цитаты подсвечиваются фоном без подчёркивания.
+
+          Прошли все 73 автоматических теста. Прокрутка, изменение ширины, сворачивание и смена глав проверены в Obsidian 1.15.1 для Linux на вымышленных главах.
+
+          **Обновление с 0.4.3**
+          Закрой Обс. Из архива `yule-podkleyka-0.4.4.zip` скопируй в существующую папку плагина только `main.js`, `manifest.json` и `styles.css`. Оставь на месте `data.json` и папку `recovery`. Повторная миграция не нужна.
+          NOTES
+      - name: Publish 0.4.4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.4 main.js manifest.json styles.css yule-podkleyka-0.4.4.zip \
+            --target cd5693106d87c22ebf3eb3b1239e51aae84bdb19 --title 'yule-podkleyka 0.4.4' --notes-file notes.md
