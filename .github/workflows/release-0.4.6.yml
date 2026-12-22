@@ -1,0 +1,67 @@
+name: Publish yule-podkleyka 0.4.6
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.6.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '8b9d0067297fd52b2d32cfd953fee8a10e5c91b8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8b9d0067297fd52b2d32cfd953fee8a10e5c91b8
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8b9d0067297fd52b2d32cfd953fee8a10e5c91b8
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          521f3c62a9d723225a969939f17d559ddfd24b01bb770de1ba87ae307f55eb5d  main.js
+          24e759efd3dd8bedc7fe7689b6227e103bc05ae8be270fc2b1e1fc06639654b0  manifest.json
+          49b686898724465ba902219dbe26be740b5c1aa12761766064271a059154092e  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.6.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.6.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.6.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Во вкладке «Запчасти» напротив выделения в главе появились кнопки переноса и копирования. Выделить текст можно до или после перехода на вкладку. Перенос убирает текст из главы после проверки записи.
+          - Значок слева от цитаты показывает, как появилась запчасть. При наведении видна подсказка «Вырезано» или «Скопировано». Если у старой запчасти сохранилась только привязка к названию главы, значок не показывается. Запчасть можно отправить в корзину и вернуть через «Отменить».
+          - Кнопки вверху карточки открывают её файл рядом с главой или в новой вкладке. Элементы управления стали светлее в светлой теме и приглушённее в тёмной.
+          - Стрелка раскрытия находится внизу справа. Единственная подклейка к части открывается целиком.
+          - Изменена обработка кликов в карточках и переключения вкладок во время правки. Добавлена защита от сброса прокрутки при повторном щелчке.
+
+          Прошли все 80 автоматических тестов. Проверено на вымышленных главах в Obsidian 1.15.1 для Linux.
+
+          **Обновление с 0.4.5**
+          Закрой Обс. Из архива `yule-podkleyka-0.4.6.zip` скопируй в существующую папку плагина только `main.js`, `manifest.json` и `styles.css`. Оставь на месте `data.json` и папку `recovery`. Повторная миграция не нужна.
+          NOTES
+      - name: Publish 0.4.6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.6 main.js manifest.json styles.css yule-podkleyka-0.4.6.zip \
+            --target 8b9d0067297fd52b2d32cfd953fee8a10e5c91b8 --title 'yule-podkleyka 0.4.6' --notes-file notes.md
