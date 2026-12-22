@@ -1012,17 +1012,19 @@ test('Вид старых запчастей по исходной привяз�
   const { h, cm } = await setup(t, [
     spare('точка', [point]),
     spare('диапазон', [first]),
-    spare('неизвестно', [titlePlace(A)]),
+    spare('заголовок', [titlePlace(A)]),
     spare('изменена', [point], { spareMode: 'copy' }),
   ])
   h.panel.tabs.get('Запчасти').click()
-  const [cut, copy, unknown, changed] = [...h.panel.rows.values()]
+  const [cut, copy, title, changed] = [...h.panel.rows.values()]
   assert.equal(cut.badge.dataset.mode, 'cut')
   assert.equal(copy.badge.dataset.mode, 'copy')
-  assert.equal(unknown.badge.hidden, true)
+  assert.equal(title.badge.dataset.mode, 'cut')
+  assert.equal(title.c.spareMode, undefined)
+  assert.ok(title.c.places[0].title)
   assert.equal(changed.badge.dataset.mode, 'copy')
   const before = cm.state.selection
-  for (const row of [cut, copy, changed]) {
+  for (const row of [cut, copy, title, changed]) {
     assert.equal(row.badge.dataset.placement, 'top')
     assert.equal(row.badge.closest('button'), null)
     row.badge.click()

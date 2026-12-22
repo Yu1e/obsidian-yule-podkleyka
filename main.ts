@@ -2119,7 +2119,7 @@ class Row {
         source && !source.title
           ? (panel.host.recovery.memory.anchors[source.id]?.original ?? source)
           : undefined
-      let mode = c.spareMode
+      let mode = c.spareMode ?? (source?.title ? 'cut' : undefined)
       if (!mode && origin) {
         if (origin.from === origin.to && origin.quote === '') mode = 'cut'
         else if (origin.to > origin.from && origin.quote) mode = 'copy'

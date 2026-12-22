@@ -3289,7 +3289,7 @@ var Row = class {
     if (this.badge) {
       const source = c.places.length === 1 ? c.places[0] : void 0;
       const origin = source && !source.title ? panel.host.recovery.memory.anchors[source.id]?.original ?? source : void 0;
-      let mode = c.spareMode;
+      let mode = c.spareMode ?? (source?.title ? "cut" : void 0);
       if (!mode && origin) {
         if (origin.from === origin.to && origin.quote === "") mode = "cut";
         else if (origin.to > origin.from && origin.quote) mode = "copy";
