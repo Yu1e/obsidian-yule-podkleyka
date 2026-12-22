@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '16b7497b3c60c5b7b98c28fe57a020f86e07409c'
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'a0b7d54555ad03124ebcd6d820253024f58a4ecb'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -65,10 +65,9 @@ jobs:
         run: |
           set -euo pipefail
           ref="repos/$GITHUB_REPOSITORY/git/ref/tags/0.4.6"
-          test "$(gh api "$ref" --jq .object.sha)" = "8b9d0067297fd52b2d32cfd953fee8a10e5c91b8"
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/0.4.6" -f sha=16b7497b3c60c5b7b98c28fe57a020f86e07409c -F force=false
+          test "$(gh api "$ref" --jq .object.sha)" = "16b7497b3c60c5b7b98c28fe57a020f86e07409c"
           gh release upload 0.4.6 main.js yule-podkleyka-0.4.6.zip --clobber
-          gh release edit 0.4.6 --notes-file notes.md --target 16b7497b3c60c5b7b98c28fe57a020f86e07409c
+          gh release edit 0.4.6 --notes-file notes.md
           gh release download 0.4.6 --dir check
           for f in main.js manifest.json styles.css yule-podkleyka-0.4.6.zip; do
             cmp "$f" "check/$f"
