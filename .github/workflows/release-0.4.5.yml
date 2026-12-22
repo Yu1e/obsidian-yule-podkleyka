@@ -1,0 +1,66 @@
+name: Publish yule-podkleyka 0.4.5
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.5.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '2fbb16045bedce9d89dd85011a1156935d17b615'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2fbb16045bedce9d89dd85011a1156935d17b615
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2fbb16045bedce9d89dd85011a1156935d17b615
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          d01d5154b2c236dcc1176d2264c1164710e4d588dc92cee198b00f60fcca930b  main.js
+          a886529a7c0246d0a269a64d07d407f1788f078087e5d33126f0e64b5720f468  manifest.json
+          ff1ff9f713fafea89c4ca5fcf15f5a524cddb02391e073fdc1ed082db8cf9f13  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.5.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.5.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.5.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Вкладки, цитата над карточкой, счётчики и значки меняют размер вместе с текстом. Их кегль составляет 85% от кегля подклейки. На узкой панели вкладки могут занимать несколько рядов.
+          - Текст подклеек при чтении и редактировании стал на 2 пункта меньше.
+          - Третья вкладка теперь называется «Подклейки к этой части».
+          - У цветной подсветки цитат скруглены уголки и увеличены отступы по краям. Подчёркивания нет.
+
+          Прошли все 73 автоматических теста. Масштабирование и подсветка проверены на вымышленных главах в Obsidian 1.15.1 для Linux.
+
+          **Обновление с 0.4.4**
+          Закрой Обс. Из архива `yule-podkleyka-0.4.5.zip` скопируй в существующую папку плагина только `main.js`, `manifest.json` и `styles.css`. Оставь на месте `data.json` и папку `recovery`. Повторная миграция не нужна.
+          NOTES
+      - name: Publish 0.4.5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.5 main.js manifest.json styles.css yule-podkleyka-0.4.5.zip \
+            --target 2fbb16045bedce9d89dd85011a1156935d17b615 --title 'yule-podkleyka 0.4.5' --notes-file notes.md
