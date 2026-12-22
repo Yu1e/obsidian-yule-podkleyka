@@ -7,13 +7,13 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '8b9d0067297fd52b2d32cfd953fee8a10e5c91b8'
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '16b7497b3c60c5b7b98c28fe57a020f86e07409c'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8b9d0067297fd52b2d32cfd953fee8a10e5c91b8
+          ref: 16b7497b3c60c5b7b98c28fe57a020f86e07409c
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -30,13 +30,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8b9d0067297fd52b2d32cfd953fee8a10e5c91b8
+          ref: 16b7497b3c60c5b7b98c28fe57a020f86e07409c
           persist-credentials: false
       - name: Verify files and prepare release
         run: |
           set -euo pipefail
           sha256sum --check <<'HASHES'
-          521f3c62a9d723225a969939f17d559ddfd24b01bb770de1ba87ae307f55eb5d  main.js
+          37c6102123943a5e92c92facc74239d2a4bb5c32959e3d534acf702aac1b5665  main.js
           24e759efd3dd8bedc7fe7689b6227e103bc05ae8be270fc2b1e1fc06639654b0  manifest.json
           49b686898724465ba902219dbe26be740b5c1aa12761766064271a059154092e  styles.css
           HASHES
@@ -49,7 +49,7 @@ jobs:
           done
           cat > notes.md <<'NOTES'
           - Во вкладке «Запчасти» напротив выделения в главе появились кнопки переноса и копирования. Выделить текст можно до или после перехода на вкладку. Перенос убирает текст из главы после проверки записи.
-          - Значок слева от цитаты показывает, как появилась запчасть. При наведении видна подсказка «Вырезано» или «Скопировано». Если у старой запчасти сохранилась только привязка к названию главы, значок не показывается. Запчасть можно отправить в корзину и вернуть через «Отменить».
+          - Значок слева от цитаты показывает, как появилась запчасть. При наведении видна подсказка «Вырезано» или «Скопировано». Старые запчасти с единственной привязкой к названию главы считаются вырезанными. Запчасть можно отправить в корзину и вернуть через «Отменить».
           - Кнопки вверху карточки открывают её файл рядом с главой или в новой вкладке. Элементы управления стали светлее в светлой теме и приглушённее в тёмной.
           - Стрелка раскрытия находится внизу справа. Единственная подклейка к части открывается целиком.
           - Изменена обработка кликов в карточках и переключения вкладок во время правки. Добавлена защита от сброса прокрутки при повторном щелчке.
@@ -63,5 +63,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create 0.4.6 main.js manifest.json styles.css yule-podkleyka-0.4.6.zip \
-            --target 8b9d0067297fd52b2d32cfd953fee8a10e5c91b8 --title 'yule-podkleyka 0.4.6' --notes-file notes.md
+          set -euo pipefail
+          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/0.4.6"
+          test "$(gh api "$ref" --jq .object.sha)" = "8b9d0067297fd52b2d32cfd953fee8a10e5c91b8"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/0.4.6" -f sha=16b7497b3c60c5b7b98c28fe57a020f86e07409c -F force=false
+          gh release upload 0.4.6 main.js yule-podkleyka-0.4.6.zip --clobber
+          gh release edit 0.4.6 --notes-file notes.md --target 16b7497b3c60c5b7b98c28fe57a020f86e07409c
+          gh release download 0.4.6 --dir check
+          for f in main.js manifest.json styles.css yule-podkleyka-0.4.6.zip; do
+            cmp "$f" "check/$f"
+          done
