@@ -1,0 +1,62 @@
+name: Publish yule-podkleyka 0.4.10
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.10.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == 'aa2031d9f4206006f69a1df2e4a8843b1e37f938'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: aa2031d9f4206006f69a1df2e4a8843b1e37f938
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: aa2031d9f4206006f69a1df2e4a8843b1e37f938
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          881112e7ffc2adbc4abd4904028da5523e48f577ca4d9ef10de16f82c171e88d  main.js
+          985883221456b6cd39a138bd1c88c91a767dcf29348fcbe34fecf2a308eca80b  manifest.json
+          b7aedc5122c7a8145624e4bb27404e1c8685e9f558320ff4971889e9ca415574  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.10.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.10.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.10.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Восстановление панели при запаздывающем редакторе после перезапуска, в полном или свёрнутом виде. Явное закрытие сохраняется.
+          - Команда показа не закрывает панель, если та отсутствовала. Проверка принадлежности редактора и текста сохранена.
+          - 101 автоматический тест. Реальная проверка в Obsidian на Windows пока не выполнена.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 0.4.10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.10 main.js manifest.json styles.css yule-podkleyka-0.4.10.zip \
+            --target aa2031d9f4206006f69a1df2e4a8843b1e37f938 --title 'yule-podkleyka 0.4.10' --notes-file notes.md
