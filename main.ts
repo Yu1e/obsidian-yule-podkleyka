@@ -120,11 +120,13 @@ export default class Margins extends Plugin {
   private pointerUp = () => {
     if (!this.pointerStarted) return
     this.pointerStarted = false
-    const cm = this.cm
+    const cm = this.cm, pending = this.pending
     requestAnimationFrame(() => {
-      if (cm && this.cm === cm && this.panel && cm.hasFocus) this.cursor(cm, true)
+      if (cm && this.cm === cm && this.panel && cm.hasFocus && this.pending === pending)
+        this.cursor(cm, true)
     })
   }
+  private pointerCancel = () => { this.pointerStarted = false }
   panel?: Panel
   width = 320
   placesOpen = false
@@ -338,7 +340,7 @@ export default class Margins extends Plugin {
           update(u: ViewUpdate) {
             if (u.docChanged) host.changed(u)
             else if (u.selectionSet && u.view === host.cm && u.view.hasFocus && !host.navigating)
-              host.cursor(u.view, false)
+              host.cursor(u.view, false, !u.startState.selection.eq(u.state.selection))
             if (
               u.docChanged ||
               u.selectionSet ||
@@ -813,8 +815,9 @@ export default class Margins extends Plugin {
   unwatch() {
     this.pointerStarted = false
     const cm = this.panel?.cm ?? this.cm
-    cm?.contentDOM.removeEventListener('pointerdown', this.pointerDown)
-    cm?.contentDOM.removeEventListener('pointerup', this.pointerUp)
+    cm?.contentDOM.removeEventListener('pointerdown', this.pointerDown, true)
+    cm?.contentDOM.removeEventListener('pointerup', this.pointerUp, true)
+    cm?.contentDOM.removeEventListener('pointercancel', this.pointerCancel, true)
   }
   resolvePlaces(attempt = 0) {
     const v = this.view,
@@ -842,8 +845,9 @@ export default class Margins extends Plugin {
         !this.owns(v, cm, file)
       )
         return retry()
-      cm.contentDOM.addEventListener('pointerdown', this.pointerDown)
-      cm.contentDOM.addEventListener('pointerup', this.pointerUp)
+      cm.contentDOM.addEventListener('pointerdown', this.pointerDown, true)
+      cm.contentDOM.addEventListener('pointerup', this.pointerUp, true)
+      cm.contentDOM.addEventListener('pointercancel', this.pointerCancel, true)
       this.trusted.set(cm, { file, doc })
       this.book.reappeared(path)
       const places = this.here()
@@ -941,16 +945,16 @@ export default class Margins extends Plugin {
       this.frame = requestAnimationFrame(() => this.panel?.render())
     }
   }
-  cursor(cm: EditorView, pointer: boolean) {
+  cursor(cm: EditorView, pointer: boolean, selectionChanged = false) {
     if (!this.panel || this.navigating || this.cm !== cm || !this.current()) return
     const { head, empty, from, to } = cm.state.selection.main
     this.panel.foldOutside(head)
     if (this.pending) {
-      if (pointer || !empty) {
+      // A moved caret is an equally explicit destination as a selection.
+      // Do not depend on mouseup reaching the content DOM, nor clear an
+      // already chosen destination on an unrelated no-op selection event.
+      if (pointer || selectionChanged) {
         this.pending.candidate = place(this.path, cm.state.doc.toString(), from, to)
-        this.panel.prompt()
-      } else {
-        this.pending.candidate = undefined
         this.panel.prompt()
       }
       return
