@@ -1,0 +1,66 @@
+name: Publish yule-podkleyka 0.4.7
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.7.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '73baff2c66c7a94d40ca11743950084257d9fddc'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8217dad83eb8424ba2ff7363fb903b172c3f70d8
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8217dad83eb8424ba2ff7363fb903b172c3f70d8
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          be5fade718c0941f829d368847462af63c1cbeb520ddf8377850e40a9c0a610a  main.js
+          45028e291f6e74becc41d0472c0e20a1aebd8028992f4611074822a0aa7994b3  manifest.json
+          6194e68e900b7968f40598674370c73070f50291f9376652c6dbc0c77f0dca74  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.7.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.7.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.7.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          В панели появилась шестерёнка «Каталог подклеек». Выбери каталог произведения и новый путь внутри хранилища. При применении старые подклейки автоматически переместятся с сохранением привязок и вложенности, новые будут создаваться по этому пути. Запчасти, рукопись и остальные произведения остаются на месте.
+
+          - Стандартная схема не изменяется у произведений без индивидуальной настройки.
+          - Конфликт имён проверяется до переноса. При прерывании перенос можно продолжить; состояние сохраняется в журнале конкретного хранилища.
+          - Сохранено более бледное оформление элементов управления.
+
+          93 автоматических теста, включая кнопку в панели, перенос, восстановление после сбоя и независимые хранилища. В реальном Obsidian на Windows ещё не проверено.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 0.4.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.7 main.js manifest.json styles.css yule-podkleyka-0.4.7.zip \
+            --target 8217dad83eb8424ba2ff7363fb903b172c3f70d8 --title 'yule-podkleyka 0.4.7' --notes-file notes.md
