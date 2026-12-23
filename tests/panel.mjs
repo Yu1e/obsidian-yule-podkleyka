@@ -471,6 +471,17 @@ test('Две карточки одного предложения. Перепр�
   assert.deepEqual(files, before)
   assert.equal(h.saved.rows.length, 2)
 })
+test('Боковой плюс не меняет область попадания при наведении', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
+  const outer = css.match(/body \.mm-panel > button\.clickable-icon\.mm-floating \{([^}]+)\}/)?.[1]
+  const inner = css.match(/body \.mm-panel > button\.clickable-icon\.mm-floating > svg \{([^}]+)\}/)?.[1]
+  const hover = css.match(/body \.mm-panel > button\.clickable-icon\.mm-floating:hover > svg \{([^}]+)\}/)?.[1]
+  assert.match(outer ?? '', /transform: translateY\(-50%\) !important;/)
+  for (const prop of ['translate', 'rotate', 'scale']) assert.match(outer ?? '', new RegExp(prop + ': none !important;'))
+  assert.match(outer ?? '', /transition-property: color, background-color, box-shadow !important;/)
+  assert.match(inner ?? '', /pointer-events: none;/)
+  assert.match(hover ?? '', /transform: translateY\(2px\);/)
+})
 test('Готовность, боковой плюс, исходное выделение, фокус, цитата, свободное место', async (t) => {
   const { h, cm } = await setup(t, [], true)
   assert.ok(!h.panel.el.textContent.includes('Поставь курсор'))

@@ -407,13 +407,25 @@ input.mm-name {
 .mm-panel.mm-chapter {
   padding-left: var(--mm-gutter);
 }
-.mm-panel .mm-floating {
+body .mm-panel > button.clickable-icon.mm-floating {
   position: absolute;
   left: 4px;
-  transform: translateY(-50%);
+  /* Keep the hit area centered even if a theme animates buttons on hover. */
+  transform: translateY(-50%) !important;
+  translate: none !important;
+  rotate: none !important;
+  scale: none !important;
+  transition-property: color, background-color, box-shadow !important;
   z-index: 6;
   background: var(--mm-panel) !important;
   padding: 2px;
+}
+body .mm-panel > button.clickable-icon.mm-floating > svg {
+  pointer-events: none;
+  transition: transform 120ms ease;
+}
+body .mm-panel > button.clickable-icon.mm-floating:hover > svg {
+  transform: translateY(2px);
 }
 .mm-panel .mm-part-plus {
   align-self: flex-start;
