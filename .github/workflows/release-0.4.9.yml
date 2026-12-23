@@ -1,0 +1,61 @@
+name: Publish yule-podkleyka 0.4.9
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.9.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '66d3be1278556ddc3aeacd690e4b320f8b9e734e'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66d3be1278556ddc3aeacd690e4b320f8b9e734e
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66d3be1278556ddc3aeacd690e4b320f8b9e734e
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          cfa088deae725ee7367b0defcebc37d1feb9d38eeac31f91ca0bd1983016be9a  main.js
+          7d44bc7c84b6efb52c1d44f4cea707b8c3a720139867e9adeece749dac8b5eac  manifest.json
+          b7aedc5122c7a8145624e4bb27404e1c8685e9f558320ff4971889e9ca415574  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.9.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.9.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.9.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Боковой плюсик: область клика больше не сдвигается при наведении. Лёгкая анимация сохранена у самого значка.
+          - 97 автоматических тестов, включая проверку неизменности положения кнопки по CSS и прежний тест добавления с выделением. Реальная проверка на Windows пока не выполнена.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 0.4.9
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.9 main.js manifest.json styles.css yule-podkleyka-0.4.9.zip \
+            --target 66d3be1278556ddc3aeacd690e4b320f8b9e734e --title 'yule-podkleyka 0.4.9' --notes-file notes.md
