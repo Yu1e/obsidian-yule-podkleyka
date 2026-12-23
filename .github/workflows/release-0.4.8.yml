@@ -1,0 +1,64 @@
+name: Publish yule-podkleyka 0.4.8
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.8.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '4ad6682d014c6cb37e907dbffd62d4ea9a882f0d'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4ad6682d014c6cb37e907dbffd62d4ea9a882f0d
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4ad6682d014c6cb37e907dbffd62d4ea9a882f0d
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          cfa088deae725ee7367b0defcebc37d1feb9d38eeac31f91ca0bd1983016be9a  main.js
+          131d4c461e658287047c9ef871f369d6daa4fb6c527d6bc684f1491ea8a61b05  manifest.json
+          f2b15d38a05937e93defd522eaf929cae011d638db2d889792ac4ee7156a377e  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.8.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.8.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.8.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Полная панель: шестерёнка «Каталог подклеек», отдельные кнопки «Свернуть панель» и «Закрыть панель». Кнопки больше не накладываются друг на друга.
+          - Свёрнутая панель занимает 48 пикселей. На полоске — «Развернуть панель», «Закрыть панель» и отметки напротив привязок подклеек открытой главы. Близкие отметки объединяются со счётчиком; щелчок раскрывает полную панель прежней ширины.
+          - Режим сохраняется при смене главы и перезапуске. Добавление подклейки раскрывает панель. Сохранена прежняя команда «Показать или скрыть панель», добавлена «Свернуть или развернуть панель».
+
+          96 автоматических тестов, включая сохранение правки при сворачивании, режим после перезапуска, работу отметок и смену главы. Реальная проверка на Windows пока не выполнена.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 0.4.8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.8 main.js manifest.json styles.css yule-podkleyka-0.4.8.zip \
+            --target 4ad6682d014c6cb37e907dbffd62d4ea9a882f0d --title 'yule-podkleyka 0.4.8' --notes-file notes.md
