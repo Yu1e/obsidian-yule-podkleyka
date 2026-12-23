@@ -216,3 +216,47 @@ test('Возврат главы на прежний путь после рота
   const fresh = await new Journal(root, plugin, profile).load()
   assert.equal(fresh.memory.docs[A], doc)
 })
+
+test('Настройка каталога и прерванный перенос живут в журнальных данных конкретного хранилища', async (t) => {
+  const { base, root, profile } = await setup(t)
+  const sibling = join(base, 'second-vault')
+  await fs.mkdir(join(sibling, plugin), { recursive: true })
+  async function start(vault, crash = false) {
+    const journal = new Journal(vault, plugin, profile), snap = await journal.load()
+    const { existsSync } = await import('node:fs')
+    const io = {
+      exists: p => existsSync(join(vault,p)),
+      read: p => fs.readFile(join(vault,p),'utf8'),
+      create: (p,s) => put(join(vault,p),s),
+      moveStrict: async (from,to,text) => {
+        assert.equal(await io.read(from), text); assert.ok(!io.exists(to))
+        await fs.mkdir(dirname(join(vault,to)),{recursive:true}); await fs.rename(join(vault,from),join(vault,to))
+        if (crash) throw Error('interrupted after disk rename')
+      },
+      index: async (rows,undo,locations,locationMove) => {
+        const index={...snap.index,rows,locations}; if(locationMove) index.locationMove=locationMove; else delete index.locationMove
+        await journal.save({index,undo,memory:snap.memory})
+      },
+    }
+    const book = new Notebook(io, () => {})
+    await book.load(snap.index.rows,snap.undo,snap.index.locations,snap.index.locationMove)
+    return {book,io}
+  }
+  const a=await start(root,true), b=await start(sibling)
+  await put(join(root,A),'Рукопись A'); await put(join(sibling,A),'Рукопись B')
+  const ca=a.book.add(place(A,'Рукопись A',0,8),'Подклейки','Свой текст')
+  const cb=b.book.add(place(A,'Рукопись B',0,8),'Подклейки','Чужой текст')
+  await a.book.save(ca); await b.book.save(cb)
+  await assert.rejects(a.book.changeLocation('Book','Book/Подклейки'),/interrupted/)
+  // Copy the entire vault with its interrupted migration to another path.
+  const copy=join(base,'copy'); await fs.cp(root,copy,{recursive:true})
+  const reboot=await start(copy); await reboot.book.resumeLocationMove()
+  assert.ok(reboot.book.cards[0].path.startsWith('Book/Подклейки/A/'))
+  assert.equal(await reboot.io.read(reboot.book.cards[0].path),'Свой текст')
+  assert.deepEqual(reboot.book.cards[0].places,ca.places)
+  assert.equal(await reboot.io.read(A),'Рукопись A')
+  const unchanged=await start(sibling); assert.equal(unchanged.book.locations.length,0)
+  assert.equal(unchanged.book.cards[0].path,cb.path); assert.equal(await unchanged.io.read(cb.path),'Чужой текст')
+  const again=await start(copy); assert.equal(again.book.migration,undefined)
+  assert.deepEqual(again.book.locations,[{source:'Book',target:'Book/Подклейки'}])
+})

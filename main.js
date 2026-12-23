@@ -794,7 +794,21 @@ function folders(chapter) {
   const parts = chapter.split("/").slice(0, -1);
   return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
 }
-function directory(home, folder = false, archived = false) {
+var locationFor = (home, locations) => locations.filter((l) => under(home, l.source)).sort((a, b) => b.source.length - a.source.length)[0];
+function catalog(input) {
+  const value = input.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!value || value.startsWith("/") || value.split("/").some((part) => !part || part === "." || part === ".." || part.startsWith(".") || /[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)))
+    throw Error("\u0423\u043A\u0430\u0436\u0438 \u0434\u043E\u043F\u0443\u0441\u0442\u0438\u043C\u044B\u0439 \u043F\u0443\u0442\u044C \u043A \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0443 \u0432\u043D\u0443\u0442\u0440\u0438 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430.");
+  return value;
+}
+function directory(home, folder = false, archived = false, locations = []) {
+  const location = locationFor(home, locations);
+  if (location) {
+    const relative2 = home.slice(location.source.length).replace(/^\//, "");
+    const parts2 = relative2 ? relative2.split("/") : [];
+    if (!folder && parts2.length) parts2[parts2.length - 1] = stem(home);
+    return [location.target, ...archived ? [ARCHIVE] : [], ...parts2].join("/");
+  }
   const parts = home.split("/");
   const root = folder || parts.length > 1 ? parts.shift() + SUFFIX : ROOT + "/\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
   if (!folder) parts[parts.length - 1] = stem(home);
@@ -1223,14 +1237,19 @@ function previews(rows, room) {
 }
 
 // store.ts
+var import_node_crypto2 = require("node:crypto");
 function record(c) {
   const { text, base, problem, timer, editing, ...row } = c;
   return structuredClone(row);
 }
+var digest = (text) => (0, import_node_crypto2.createHash)("sha256").update(text).digest("hex");
+var samePath = (a, b) => a.toLocaleLowerCase() === b.toLocaleLowerCase();
 var Notebook = class {
   constructor(io, alert) {
     __publicField(this, "cards", []);
     __publicField(this, "undo", []);
+    __publicField(this, "locations", []);
+    __publicField(this, "migration");
     __publicField(this, "pending", Promise.resolve());
     __publicField(this, "timer");
     __publicField(this, "io");
@@ -1239,8 +1258,21 @@ var Notebook = class {
     this.io = io;
     this.alert = alert;
   }
-  async load(rows, undo = []) {
+  async load(rows, undo = [], locations = [], migration) {
+    this.locations = structuredClone(locations);
+    this.migration = migration && structuredClone(migration);
     this.undo = structuredClone(undo);
+    rows = structuredClone(rows);
+    for (const step of this.migration?.entries ?? []) {
+      const row = rows.find((r) => r.path === step.from);
+      if (!row || this.io.exists?.(step.from) || !this.io.exists?.(step.to)) continue;
+      try {
+        if (digest(await this.io.read(step.to)) !== step.hash) continue;
+        row.path = step.to;
+        row.mirrored = true;
+      } catch {
+      }
+    }
     rows = rows.filter((r) => {
       const item = this.undo.find(
         (d) => d.row.id ? d.row.id === r.id : d.row.path === r.path && d.row.created === r.created
@@ -1278,7 +1310,7 @@ var Notebook = class {
     const created = Date.now();
     const date = new Date(created).toISOString().replaceAll(":", "-").replace("T", " ").slice(0, 19);
     const folder = name !== void 0;
-    const dir = kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? "\u041C\u0430\u0442\u0435\u0440\u0438\u0430\u043B\u044B/" + kind : directory(home, folder);
+    const dir = kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" ? "\u041C\u0430\u0442\u0435\u0440\u0438\u0430\u043B\u044B/" + kind : directory(home, folder, false, this.locations);
     const title = safeName(name ?? "") || date + " " + crypto.randomUUID().slice(0, 8);
     let path = dir + "/" + title + ".md";
     for (let i = 2; this.io.exists?.(path) || this.cards.some((c) => c.path === path); i++)
@@ -1308,6 +1340,16 @@ var Notebook = class {
   }
   // Update identities synchronously, then serialize disk moves with pending edits.
   rename(old, next) {
+    this.locations = this.locations.map((l) => ({ source: renamed(l.source, old, next), target: renamed(l.target, old, next) }));
+    if (this.migration) {
+      const m = this.migration;
+      m.source = renamed(m.source, old, next);
+      if (m.target) m.target = renamed(m.target, old, next);
+      for (const step of m.entries) {
+        if (step.from !== old) step.from = renamed(step.from, old, next);
+        if (step.to !== old) step.to = renamed(step.to, old, next);
+      }
+    }
     const moved = [];
     for (const { row } of this.undo) {
       row.home = renamed(row.home, old, next);
@@ -1364,7 +1406,7 @@ var Notebook = class {
     return this.enqueue(async () => {
       for (const c of cards) {
         if (!c.mirrored || !this.cards.includes(c)) continue;
-        const target2 = directory(c.home, c.folder, c.archived) + "/" + leaf(c.path);
+        const target2 = directory(c.home, c.folder, c.archived, this.locations) + "/" + leaf(c.path);
         if (target2 === c.path) continue;
         if (c.base === null) c.path = target2;
         else if (this.io.move) {
@@ -1378,6 +1420,118 @@ var Notebook = class {
       await this.writeIndex();
     });
   }
+  // Explicit storage changes are journaled before touching any Markdown file.
+  // Conflicts are detected for the whole plan before a single rename.
+  async changeLocation(scope, destination) {
+    const source = catalog(scope), target2 = destination === null ? null : catalog(destination);
+    await this.flush();
+    return this.enqueue(async () => {
+      if (this.migration) {
+        if (this.migration.source !== source || this.migration.target !== target2)
+          throw Error("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0438 \u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0438\u0439 \u043F\u0435\u0440\u0435\u043D\u043E\u0441 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A.");
+        await this.finishLocationMove();
+        return;
+      }
+      if (!this.io.moveStrict || !this.io.exists) throw Error("\u041F\u0435\u0440\u0435\u043D\u043E\u0441 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u043E\u0432 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D.");
+      const inside = (a, b) => under(a.toLocaleLowerCase(), b.toLocaleLowerCase());
+      const next = this.locations.filter((l) => l.source !== source);
+      if (target2) {
+        if (inside(source, target2) || next.some((l) => inside(target2, l.target) || inside(l.target, target2) || inside(l.source, target2) || inside(source, l.target)))
+          throw Error("\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A \u043F\u0435\u0440\u0435\u0441\u0435\u043A\u0430\u0435\u0442\u0441\u044F \u0441 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u043E\u043C \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438 \u0438\u043B\u0438 \u0434\u0440\u0443\u0433\u043E\u0439 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u043E\u0439.");
+        next.push({ source, target: target2 });
+      }
+      const inScope = (row) => row.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" && under(row.home, source) && !next.some((l) => l.source !== source && under(l.source, source) && under(row.home, l.source));
+      const destinationOf = (row) => directory(row.home, row.folder, row.archived, next) + "/" + leaf(row.path);
+      const entries = [], targets = /* @__PURE__ */ new Set();
+      const rows = this.cards.filter(inScope);
+      if (target2 && this.cards.some((c) => !inScope(c) && inside(c.path, target2)))
+        throw Error("\u0412 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u043C \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0435 \u0443\u0436\u0435 \u043D\u0430\u0445\u043E\u0434\u044F\u0442\u0441\u044F \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u0438\u043B\u0438 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438.");
+      for (const c of rows) {
+        if (c.problem || c.editing || c.text !== c.base || c.base === null)
+          throw Error("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0438 \u0438 \u0437\u0430\u043A\u0440\u043E\u0439 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \xAB" + leaf(c.path) + "\xBB.");
+        const to = destinationOf(c);
+        if (c.path === to) continue;
+        if (samePath(c.path, to) || this.io.exists(to) || [...targets].some((p) => inside(to, p) || inside(p, to)) || this.cards.some((other) => other !== c && samePath(other.path, to)))
+          throw Error("\u041F\u0443\u0442\u044C \u0443\u0436\u0435 \u0437\u0430\u043D\u044F\u0442: \xAB" + to + "\xBB. \u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0435\u043D\u043E.");
+        this.io.checkTarget?.(to);
+        if (await this.io.read(c.path) !== c.base)
+          throw Error("\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0430 \u0438\u0437\u0432\u043D\u0435: \xAB" + c.path + "\xBB. \u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0435\u043D\u043E.");
+        targets.add(to.toLocaleLowerCase());
+        entries.push({ from: c.path, to, hash: digest(c.base) });
+      }
+      const oldLocations = this.locations, oldUndo = structuredClone(this.undo);
+      const marked = rows.map((c) => [c, c.mirrored]);
+      this.locations = next;
+      for (const c of rows) c.mirrored = true;
+      for (const { row } of this.undo) if (inScope(row)) {
+        row.path = destinationOf(row);
+        row.mirrored = true;
+      }
+      this.migration = { source, target: target2, entries };
+      try {
+        await this.writeIndex();
+      } catch (e) {
+        this.locations = oldLocations;
+        this.undo = oldUndo;
+        this.migration = void 0;
+        for (const [c, flag] of marked) if (flag) c.mirrored = true;
+        else delete c.mirrored;
+        throw e;
+      }
+      await this.finishLocationMove();
+    });
+  }
+  resumeLocationMove() {
+    return this.enqueue(() => this.finishLocationMove());
+  }
+  async finishLocationMove() {
+    const m = this.migration;
+    if (!m) return;
+    if (!this.io.moveStrict || !this.io.exists) throw Error("\u041F\u0435\u0440\u0435\u043D\u043E\u0441 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u043E\u0432 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D.");
+    while (m.entries.length) {
+      const step = m.entries[0];
+      const c = this.cards.find((r) => r.path === step.from || r.path === step.to);
+      if (!c || c.problem || c.editing || c.text !== c.base)
+        throw Error("\u041F\u0435\u0440\u0435\u043D\u043E\u0441 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D: \u043F\u0440\u043E\u0432\u0435\u0440\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \xAB" + step.from + "\xBB.");
+      if (this.io.exists(step.from)) {
+        if (this.io.exists(step.to)) throw Error("\u041F\u0435\u0440\u0435\u043D\u043E\u0441 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D: \u043F\u0443\u0442\u044C \u0437\u0430\u043D\u044F\u0442 \xAB" + step.to + "\xBB.");
+        const text = await this.io.read(step.from);
+        if (text !== c.base || c.path !== step.from)
+          throw Error("\u0424\u0430\u0439\u043B \u0438\u0437\u043C\u0435\u043D\u0451\u043D \u043F\u043E\u0441\u043B\u0435 \u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u0435\u0440\u0435\u043D\u043E\u0441\u0430: \xAB" + step.from + "\xBB.");
+        const currentHash = digest(text);
+        if (currentHash !== step.hash) {
+          const previousHash = step.hash;
+          step.hash = currentHash;
+          try {
+            await this.writeIndex();
+          } catch (e) {
+            step.hash = previousHash;
+            throw e;
+          }
+        }
+        this.io.checkTarget?.(step.to);
+        await this.io.moveStrict(step.from, step.to, text);
+      } else if (!this.io.exists(step.to) || digest(await this.io.read(step.to)) !== step.hash) {
+        throw Error("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u043F\u0443\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \xAB" + step.from + "\xBB.");
+      }
+      c.path = step.to;
+      c.mirrored = true;
+      m.entries.shift();
+      try {
+        await this.writeIndex();
+      } catch (e) {
+        m.entries.unshift(step);
+        throw e;
+      }
+    }
+    this.migration = void 0;
+    try {
+      await this.writeIndex();
+    } catch (e) {
+      this.migration = m;
+      throw e;
+    }
+  }
   enqueue(fn) {
     const job = this.pending.then(fn);
     this.pending = job.catch((e) => this.alert(String(e)));
@@ -1385,7 +1539,7 @@ var Notebook = class {
   }
   writeIndex() {
     const rows = this.cards.filter((c) => c.base !== null).map(record);
-    return this.io.index(rows, structuredClone(this.undo));
+    return this.io.index(rows, structuredClone(this.undo), structuredClone(this.locations), this.migration && structuredClone(this.migration));
   }
   schedule() {
     clearTimeout(this.timer);
@@ -1727,6 +1881,21 @@ var Margins = class extends import_obsidian.Plugin {
           await cleanup(from);
           return file.path;
         },
+        checkTarget: (path) => {
+          for (const dir of folders(path)) {
+            const f = vault.getAbstractFileByPath(dir);
+            if (f && !(f instanceof import_obsidian.TFolder)) throw Error("\u041D\u0443\u0436\u0435\u043D \u043A\u0430\u0442\u0430\u043B\u043E\u0433, \u043D\u043E \u043F\u0443\u0442\u044C \u0437\u0430\u043D\u044F\u0442 \u0444\u0430\u0439\u043B\u043E\u043C: \xAB" + dir + "\xBB.");
+          }
+        },
+        moveStrict: async (from, to, base) => {
+          const file = this.file(from);
+          checkVersion(file, await vault.read(file), base);
+          await ensure(to);
+          if (vault.getAbstractFileByPath(to) || file.path !== from) throw Error("\u041F\u0443\u0442\u044C \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0441\u044F \u0438\u043B\u0438 \u0437\u0430\u043D\u044F\u0442: \xAB" + to + "\xBB.");
+          await vault.rename(file, to);
+          if (file.path !== to) throw Error("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u043F\u0435\u0440\u0435\u043D\u043E\u0441: \xAB" + to + "\xBB.");
+          await cleanup(from);
+        },
         update: async (path, base, text) => {
           const file = this.file(path);
           const guard = (current) => {
@@ -1743,8 +1912,12 @@ var Margins = class extends import_obsidian.Plugin {
           await vault.trash(file, false);
           await cleanup(path);
         },
-        index: async (rows, undo) => {
+        index: async (rows, undo, locations, migration) => {
           const index = { ...data, rows };
+          if (locations.length) index.locations = locations;
+          else delete index.locations;
+          if (migration) index.locationMove = migration;
+          else delete index.locationMove;
           if (!this.shown || data.shown !== void 0) index.shown = this.shown;
           if (this.width !== 320 || data.width !== void 0) index.width = this.width;
           if (managed.size || data.managed !== void 0) index.managed = [...managed];
@@ -1757,7 +1930,14 @@ var Margins = class extends import_obsidian.Plugin {
         this.panel?.render();
       }
     );
-    await this.book.load(data?.rows ?? [], snapshot2?.undo ?? data.undo ?? []);
+    await this.book.load(data?.rows ?? [], snapshot2?.undo ?? data.undo ?? [], data.locations, data.locationMove);
+    if (this.book.migration) {
+      try {
+        await this.book.resumeLocationMove();
+      } catch (e) {
+        new import_obsidian.Notice("\u041F\u0435\u0440\u0435\u043D\u043E\u0441 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D. \u041E\u0442\u043A\u0440\u043E\u0439 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0443 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0434\u043B\u044F \u043F\u043E\u0432\u0442\u043E\u0440\u0430. " + String(e), 1e4);
+      }
+    }
     if (this.stopped) return;
     this.loaded = true;
     this.retryUnavailable();
@@ -1977,7 +2157,7 @@ var Margins = class extends import_obsidian.Plugin {
     if (this.generation === version) this.additions.clear();
   }
   isRecord(path) {
-    return path.split("/")[0].endsWith(SUFFIX) || path.startsWith(ROOT + "/") || this.book.cards.some((c) => c.path === path);
+    return path.split("/")[0].endsWith(SUFFIX) || path.startsWith(ROOT + "/") || this.book.locations.some((l) => under(path, l.target)) || this.book.cards.some((c) => c.path === path);
   }
   get cm() {
     return this.view && cmOf(this.view);
@@ -2754,6 +2934,8 @@ var Panel = class {
       };
       this.tabs.set(k, b);
     }
+    const settings = action(tabs, "\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A", "settings", () => this.configureLocation());
+    settings.onmousedown = (e) => e.preventDefault();
     action(tabs, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.toggle());
     this.upper = controls.createDiv("mm-upper");
     this.partPlus = action(
@@ -2854,6 +3036,95 @@ var Panel = class {
       this.prompt();
       this.reveal(state.card);
     };
+  }
+  configureLocation() {
+    const h = this.host, chapter = h.path, vault = h.app.vault;
+    const ancestors = folders(chapter);
+    if (!ancestors.length) {
+      new import_obsidian.Notice("\u0414\u043B\u044F \u0432\u044B\u0431\u043E\u0440\u0430 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A \u043F\u043E\u043C\u0435\u0441\u0442\u0438 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u044C \u0432 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043A\u0430\u0442\u0430\u043B\u043E\u0433.");
+      return;
+    }
+    this.el.querySelector(".mm-card textarea:focus")?.blur();
+    const dialog = new import_obsidian.Modal(h.app);
+    dialog.titleEl.setText("\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A");
+    const form = dialog.contentEl.createEl("form", { cls: "mm-location-form" });
+    form.createEl("label", { text: "\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F" });
+    const scope = form.createEl("select", { attr: { "aria-label": "\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F" } });
+    for (const dir of ancestors) scope.createEl("option", { text: dir, attr: { value: dir } });
+    const pending = h.book.migration;
+    scope.value = pending?.source && ancestors.includes(pending.source) ? pending.source : locationFor(chapter, h.book.locations)?.source ?? parent(chapter);
+    const current = form.createDiv({ cls: "setting-item-description" });
+    form.createEl("label", { text: "\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A" });
+    const listId = "mm-dirs-" + crypto.randomUUID();
+    const dest = form.createEl("input", { attr: { "aria-label": "\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A", list: listId, placeholder: "\u041F\u0443\u0442\u044C \u0432\u043D\u0443\u0442\u0440\u0438 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430" } });
+    const options = form.createEl("datalist", { attr: { id: listId } });
+    for (const dir of vault.getAllLoadedFiles().filter((f) => f instanceof import_obsidian.TFolder && !f.isRoot()).map((f) => f.path).sort(order.compare)) {
+      options.createEl("option", { attr: { value: dir } });
+    }
+    form.createDiv({ cls: "setting-item-description", text: "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438 \u044D\u0442\u043E\u0433\u043E \u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u0431\u0443\u0434\u0443\u0442 \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438 \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0435\u043D\u044B. \u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438 \u0438 \u0434\u0440\u0443\u0433\u0438\u0435 \u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u043E\u0441\u0442\u0430\u043D\u0443\u0442\u0441\u044F \u043D\u0430 \u043C\u0435\u0441\u0442\u0435." });
+    const message = form.createDiv({ cls: "setting-item-description", attr: { role: "status" } });
+    const buttons = form.createDiv("modal-button-container");
+    const reset = buttons.createEl("button", { text: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043D\u044B\u0439 \u043F\u0443\u0442\u044C", attr: { type: "button" } });
+    const cancel = buttons.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0430", attr: { type: "button" } });
+    const save = buttons.createEl("button", { text: "\u041F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C", cls: "mod-cta", attr: { type: "submit" } });
+    const changed = () => {
+      current.setText("\u0421\u0435\u0439\u0447\u0430\u0441: " + directory(scope.value, true, false, h.book.locations));
+      dest.value = h.book.locations.find((l) => l.source === scope.value)?.target ?? scope.value + "/\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
+      reset.disabled = !h.book.locations.some((l) => l.source === scope.value);
+      if (pending) {
+        scope.disabled = dest.disabled = reset.disabled = true;
+        if (scope.value !== pending.source) {
+          message.setText("\u041E\u0442\u043A\u0440\u043E\u0439 \u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u0435 \xAB" + pending.source + "\xBB, \u0447\u0442\u043E\u0431\u044B \u0437\u0430\u0432\u0435\u0440\u0448\u0438\u0442\u044C \u043F\u0435\u0440\u0435\u043D\u043E\u0441.");
+          save.disabled = true;
+        } else {
+          dest.value = pending.target ?? directory(scope.value, true, false, h.book.locations);
+          save.setText("\u041F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u044C \u043F\u0435\u0440\u0435\u043D\u043E\u0441");
+        }
+      }
+    };
+    changed();
+    scope.onchange = changed;
+    cancel.onclick = () => dialog.close();
+    const apply = async (target2) => {
+      if (h.path !== chapter || h.panel !== this || !(vault.getAbstractFileByPath(scope.value) instanceof import_obsidian.TFolder)) {
+        message.setText("\u0420\u0443\u043A\u043E\u043F\u0438\u0441\u044C \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C. \u041E\u0442\u043A\u0440\u043E\u0439 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0443 \u0437\u0430\u043D\u043E\u0432\u043E.");
+        return;
+      }
+      const source = scope.value;
+      scope.disabled = dest.disabled = reset.disabled = cancel.disabled = save.disabled = true;
+      message.setText("\u041F\u0435\u0440\u0435\u043D\u043E\u0441 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A\u2026");
+      try {
+        if (target2 !== null) {
+          target2 = catalog(target2);
+          const existing = vault.getAbstractFileByPath(target2);
+          if (existing && !(existing instanceof import_obsidian.TFolder)) throw Error("\u041F\u0443\u0442\u044C \u0437\u0430\u043D\u044F\u0442 \u0444\u0430\u0439\u043B\u043E\u043C: \xAB" + target2 + "\xBB.");
+          if (vault.getMarkdownFiles().some((f) => under(f.path, target2) && !h.isRecord(f.path)))
+            throw Error("\u0412 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u043C \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0435 \u0435\u0441\u0442\u044C \u043E\u0431\u044B\u0447\u043D\u044B\u0435 \u0437\u0430\u043C\u0435\u0442\u043A\u0438. \u0412\u044B\u0431\u0435\u0440\u0438 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043A\u0430\u0442\u0430\u043B\u043E\u0433 \u0434\u043B\u044F \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A.");
+        }
+        await h.book.changeLocation(source, target2);
+        dialog.close();
+        new import_obsidian.Notice("\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A \u043E\u0431\u043D\u043E\u0432\u043B\u0451\u043D.");
+        h.panel?.render();
+        h.syncSources(true);
+      } catch (e) {
+        message.setText(e instanceof Error ? e.message : String(e));
+        cancel.disabled = false;
+        save.disabled = false;
+        if (h.book.migration) {
+          save.setText("\u041F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u044C \u043F\u0435\u0440\u0435\u043D\u043E\u0441");
+        } else {
+          scope.disabled = dest.disabled = false;
+          reset.disabled = !h.book.locations.some((l) => l.source === source);
+        }
+      }
+    };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      void apply(h.book.migration ? h.book.migration.target : dest.value);
+    };
+    reset.onclick = () => void apply(null);
+    dialog.open();
+    dest.focus();
   }
   addFolder() {
     const h = this.host, dir = this.folder;

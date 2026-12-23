@@ -82,6 +82,15 @@ class TFile {
   }
 }
 class MarkdownView {}
+class TFolder {
+  constructor(path) { this.path = path; this.children = [] }
+  isRoot() { return this.path === '' }
+}
+class Modal {
+  constructor() { this.titleEl = document.createElement('h2'); this.contentEl = document.createElement('div') }
+  open() { document.body.append(this.titleEl, this.contentEl) }
+  close() { this.titleEl.remove(); this.contentEl.remove() }
+}
 const commands = new Map()
 class Plugin {
   async loadData() {
@@ -101,7 +110,8 @@ class Plugin {
 const obsidian = {
   Plugin,
   TFile,
-  TFolder: class {},
+  TFolder,
+  Modal,
   MarkdownView,
   editorInfoField,
   editorLivePreviewField,
@@ -118,7 +128,7 @@ const obsidian = {
   },
   Notice: class {
     constructor(message) {
-      assert.fail(message)
+      if (message !== 'Каталог подклеек обновлён.') assert.fail(message)
     }
   },
   MarkdownRenderer: {
@@ -150,9 +160,10 @@ async function setup(t, rows, deferred = false, settings = {}) {
   const views = []
   let current, ready
   const identities = new Map()
+  const dirs = new Map(['Роман', 'Роман/Часть 1', 'Роман/Часть 2'].map(p => [p, new TFolder(p)]))
   const getFile = (p) => {
     if (files.has(p) && !identities.has(p)) identities.set(p, new TFile(p))
-    return views.find((v) => v.file.path === p)?.file ?? (files.has(p) ? identities.get(p) : null)
+    return views.find((v) => v.file.path === p)?.file ?? (files.has(p) ? identities.get(p) : dirs.get(p) ?? null)
   }
   const events = {}
   const ws = {
@@ -172,18 +183,37 @@ async function setup(t, rows, deferred = false, settings = {}) {
   plugin.app = {
     workspace: ws,
     vault: {
+      adapter: { list: async (dir) => ({
+        files: [...files.keys()].filter(p => p.startsWith(dir + '/')),
+        folders: [...dirs.keys()].filter(p => p.startsWith(dir + '/')),
+      }) },
       on(name, fn) {
         events[name] = fn
       },
       getAbstractFileByPath: getFile,
-      getMarkdownFiles: () => views.map((v) => v.file),
-      createFolder: async () => {},
+      getMarkdownFiles: () => [...views.map((v) => v.file), ...[...files.keys()].map(getFile)],
+      getAllLoadedFiles: () => [...dirs.values()],
+      createFolder: async (path) => {
+        const parts = path.split('/')
+        for (let i=1; i<=parts.length; i++) {
+          const p = parts.slice(0,i).join('/')
+          if (!dirs.has(p)) dirs.set(p, new TFolder(p))
+        }
+      },
+      rename: async (f, to) => {
+        const from = f.path
+        assert.ok(files.has(from)); assert.ok(!files.has(to))
+        files.set(to, files.get(from)); files.delete(from)
+        identities.delete(from); identities.set(to, f); f.path = to
+        events.rename?.(f, from)
+      },
       create: async (path, text) => {
         assert.ok(!files.has(path))
         files.set(path, text)
       },
       trash: async (file) => {
-        files.delete(file.path)
+        if (file instanceof TFolder) dirs.delete(file.path)
+        else files.delete(file.path)
       },
       process: async (f, fn) => files.set(f.path, fn(files.get(f.path))),
       read: async (f) => files.get(f.path) ?? (f.path === A ? docA : f.path === B ? docB : docC),
@@ -445,7 +475,8 @@ test('Готовность, боковой плюс, исходное выдел
   const { h, cm } = await setup(t, [], true)
   assert.ok(!h.panel.el.textContent.includes('Поставь курсор'))
   assert.equal(h.panel.el.querySelector('.mm-bar'), null)
-  assert.equal(h.panel.el.querySelectorAll('.mm-tabs button').length, 4)
+  assert.equal(h.panel.el.querySelectorAll('.mm-tabs button').length, 5)
+  assert.ok(h.panel.el.querySelector('.mm-tabs [title="Каталог подклеек"]'))
   assert.ok(h.panel.el.querySelector('.mm-tabs [title="Свернуть панель"]'))
   await at(cm, 7, 12)
   const plus = h.panel.plus
@@ -1049,4 +1080,26 @@ test('Смена выделения во время записи сохраня�
   assert.equal(cm.state.doc.toString(), docA)
   assert.equal(h.saved.rows[0].spareMode, 'copy')
   assert.equal(files.get(h.saved.rows[0].path), 'Утро')
+})
+
+
+test('Шестерёнка в панели: выбираю каталог произведения, применяю путь, проверяю файлы и привязки', async (t) => {
+  const { h, files, cm } = await setup(t, [row('старая', [first, third]), row('чужая', [titlePlace(C)], C)])
+  const orig = h.book.cards.find(c => c.path === 'старая.md')
+  const places = structuredClone(orig.places), manuscript = cm.state.doc.toString()
+  const gear = h.panel.el.querySelector('button[aria-label="Каталог подклеек"]')
+  assert.ok(gear); gear.click()
+  const form = document.querySelector('.mm-location-form')
+  assert.ok(form)
+  assert.equal(form.querySelector('select').value, 'Роман/Часть 1')
+  assert.equal(form.querySelector('input').value, 'Роман/Часть 1/Подклейки')
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  await tick(120); await h.book.pending
+  const destination = 'Роман/Часть 1/Подклейки/01 A/старая.md'
+  assert.equal(orig.path, destination); assert.equal(files.get(destination), 'Заметка старая.md')
+  assert.equal(files.has('старая.md'), false); assert.equal(files.get('чужая.md'), 'Заметка чужая.md')
+  assert.deepEqual(orig.places, places); assert.equal(cm.state.doc.toString(), manuscript)
+  assert.equal(h.isRecord(destination), true)
+  assert.equal(h.saved.locations[0].target, 'Роман/Часть 1/Подклейки')
+  assert.equal(document.querySelector('.mm-location-form'), null)
 })

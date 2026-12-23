@@ -26,7 +26,7 @@ import { Recovery } from './recovery.ts'
 import { bands, previews, rowGap } from './layout.ts'
 import { Notebook, type Card, type Kind } from './store.ts'
 
-import { folders, leaf, parent, renamed, ROOT, stem, SUFFIX, under } from './mirror.ts'
+import { catalog, directory, folders, leaf, locationFor, parent, renamed, ROOT, stem, SUFFIX, under } from './mirror.ts'
 
 type Tab = Kind | 'Часть'
 const tabsLabels = {
@@ -260,6 +260,21 @@ export default class Margins extends Plugin {
           await cleanup(from)
           return file.path
         },
+        checkTarget: (path) => {
+          for (const dir of folders(path)) {
+            const f = vault.getAbstractFileByPath(dir)
+            if (f && !(f instanceof TFolder)) throw Error('Нужен каталог, но путь занят файлом: «' + dir + '».')
+          }
+        },
+        moveStrict: async (from, to, base) => {
+          const file = this.file(from)
+          checkVersion(file, await vault.read(file), base)
+          await ensure(to)
+          if (vault.getAbstractFileByPath(to) || file.path !== from) throw Error('Путь изменился или занят: «' + to + '».')
+          await vault.rename(file, to)
+          if (file.path !== to) throw Error('Не удалось подтвердить перенос: «' + to + '».')
+          await cleanup(from)
+        },
         update: async (path, base, text) => {
           const file = this.file(path)
           const guard = (current: string) => {
@@ -280,8 +295,12 @@ export default class Margins extends Plugin {
           await vault.trash(file, false)
           await cleanup(path)
         },
-        index: async (rows, undo) => {
+        index: async (rows, undo, locations, migration) => {
           const index = { ...data, rows }
+          if (locations.length) index.locations = locations
+          else delete index.locations
+          if (migration) index.locationMove = migration
+          else delete index.locationMove
           if (!this.shown || data.shown !== undefined) index.shown = this.shown
           if (this.width !== 320 || data.width !== undefined) index.width = this.width
           if (managed.size || data.managed !== undefined) index.managed = [...managed]
@@ -294,7 +313,12 @@ export default class Margins extends Plugin {
         this.panel?.render()
       },
     )
-    await this.book.load(data?.rows ?? [], snapshot?.undo ?? (data.undo as any) ?? [])
+    await this.book.load(data?.rows ?? [], snapshot?.undo ?? (data.undo as any) ?? [], data.locations, data.locationMove)
+    if (this.book.migration) {
+      try { await this.book.resumeLocationMove() } catch (e) {
+        new Notice('Перенос подклеек не завершён. Открой настройку каталога для повтора. ' + String(e), 10000)
+      }
+    }
     if (this.stopped) return
     this.loaded = true
     this.retryUnavailable()
@@ -572,6 +596,7 @@ export default class Margins extends Plugin {
     return (
       path.split('/')[0].endsWith(SUFFIX) ||
       path.startsWith(ROOT + '/') ||
+      this.book.locations.some((l) => under(path, l.target)) ||
       this.book.cards.some((c) => c.path === path)
     )
   }
@@ -1517,6 +1542,8 @@ class Panel {
       }
       this.tabs.set(k, b)
     }
+    const settings = action(tabs, 'Каталог подклеек', 'settings', () => this.configureLocation())
+    settings.onmousedown = (e) => e.preventDefault()
     action(tabs, 'Свернуть панель', 'panel-right-close', () => host.toggle())
     this.upper = controls.createDiv('mm-upper')
     this.partPlus = action(controls, 'Добавить подклейку к этой части', 'plus', () =>
@@ -1626,6 +1653,96 @@ class Panel {
       this.prompt()
       this.reveal(state.card)
     }
+  }
+  configureLocation() {
+    const h = this.host, chapter = h.path, vault = h.app.vault
+    const ancestors = folders(chapter)
+    if (!ancestors.length) {
+      new Notice('Для выбора каталога подклеек помести рукопись в отдельный каталог.')
+      return
+    }
+    this.el.querySelector<HTMLTextAreaElement>('.mm-card textarea:focus')?.blur()
+    const dialog = new Modal(h.app)
+    dialog.titleEl.setText('Каталог подклеек')
+    const form = dialog.contentEl.createEl('form', { cls: 'mm-location-form' })
+    form.createEl('label', { text: 'Каталог произведения' })
+    const scope = form.createEl('select', { attr: { 'aria-label': 'Каталог произведения' } })
+    for (const dir of ancestors) scope.createEl('option', { text: dir, attr: { value: dir } })
+    const pending = h.book.migration
+    scope.value = pending?.source && ancestors.includes(pending.source) ? pending.source : locationFor(chapter, h.book.locations)?.source ?? parent(chapter)
+    const current = form.createDiv({ cls: 'setting-item-description' })
+    form.createEl('label', { text: 'Каталог подклеек' })
+    const listId = 'mm-dirs-' + crypto.randomUUID()
+    const dest = form.createEl('input', { attr: { 'aria-label': 'Каталог подклеек', list: listId, placeholder: 'Путь внутри хранилища' } })
+    const options = form.createEl('datalist', { attr: { id: listId } })
+    for (const dir of vault.getAllLoadedFiles().filter((f) => f instanceof TFolder && !f.isRoot()).map((f) => f.path).sort(order.compare)) {
+      options.createEl('option', { attr: { value: dir } })
+    }
+    form.createDiv({ cls: 'setting-item-description', text: 'Подклейки этого произведения будут автоматически перенесены. Запчасти и другие произведения останутся на месте.' })
+    const message = form.createDiv({ cls: 'setting-item-description', attr: { role: 'status' } })
+    const buttons = form.createDiv('modal-button-container')
+    const reset = buttons.createEl('button', { text: 'Стандартный путь', attr: { type: 'button' } })
+    const cancel = buttons.createEl('button', { text: 'Отмена', attr: { type: 'button' } })
+    const save = buttons.createEl('button', { text: 'Применить', cls: 'mod-cta', attr: { type: 'submit' } })
+    const changed = () => {
+      current.setText('Сейчас: ' + directory(scope.value, true, false, h.book.locations))
+      dest.value = h.book.locations.find((l) => l.source === scope.value)?.target ?? scope.value + '/Подклейки'
+      reset.disabled = !h.book.locations.some((l) => l.source === scope.value)
+      if (pending) {
+        scope.disabled = dest.disabled = reset.disabled = true
+        if (scope.value !== pending.source) {
+          message.setText('Открой произведение «' + pending.source + '», чтобы завершить перенос.')
+          save.disabled = true
+        } else {
+          dest.value = pending.target ?? directory(scope.value, true, false, h.book.locations)
+          save.setText('Продолжить перенос')
+        }
+      }
+    }
+    changed()
+    scope.onchange = changed
+    cancel.onclick = () => dialog.close()
+    const apply = async (target: string | null) => {
+      if (h.path !== chapter || h.panel !== this || !(vault.getAbstractFileByPath(scope.value) instanceof TFolder)) {
+        message.setText('Рукопись изменилась. Открой настройку заново.')
+        return
+      }
+      const source = scope.value
+      scope.disabled = dest.disabled = reset.disabled = cancel.disabled = save.disabled = true
+      message.setText('Перенос подклеек…')
+      try {
+        if (target !== null) {
+          target = catalog(target)
+          const existing = vault.getAbstractFileByPath(target)
+          if (existing && !(existing instanceof TFolder)) throw Error('Путь занят файлом: «' + target + '».')
+          // A destination must not swallow a chapter, even when it has no annotations.
+          if (vault.getMarkdownFiles().some((f) => under(f.path, target!) && !h.isRecord(f.path)))
+            throw Error('В выбранном каталоге есть обычные заметки. Выбери отдельный каталог для подклеек.')
+        }
+        await h.book.changeLocation(source, target)
+        dialog.close()
+        new Notice('Каталог подклеек обновлён.')
+        h.panel?.render()
+        h.syncSources(true)
+      } catch (e) {
+        message.setText(e instanceof Error ? e.message : String(e))
+        cancel.disabled = false
+        save.disabled = false
+        if (h.book.migration) {
+          save.setText('Продолжить перенос')
+        } else {
+          scope.disabled = dest.disabled = false
+          reset.disabled = !h.book.locations.some((l) => l.source === source)
+        }
+      }
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault()
+      void apply(h.book.migration ? h.book.migration.target : dest.value)
+    }
+    reset.onclick = () => void apply(null)
+    dialog.open()
+    dest.focus()
   }
   addFolder() {
     const h = this.host,

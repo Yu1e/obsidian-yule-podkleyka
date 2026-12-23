@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { homedir } from 'node:os'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import type { RecordData, Removed } from './store.ts'
+import type { RecordData, Removed, LocationMove } from './store.ts'
+import type { Location } from './mirror.ts'
 import type { Memory } from './recovery.ts'
 
 export interface Index {
@@ -12,6 +13,8 @@ export interface Index {
   width?: number
   shown?: boolean
   managed?: string[]
+  locations?: Location[]
+  locationMove?: LocationMove
   [key: string]: unknown
 }
 export type Snapshot = { index: Index; undo: Removed[]; memory: Memory; previous?: string }

@@ -1,6 +1,7 @@
 import { type Place } from './anchors.ts'
 
-import { directory, leaf, renamed, safeName, under } from './mirror.ts'
+import { createHash } from 'node:crypto'
+import { catalog, directory, leaf, locationFor, renamed, safeName, under, type Location } from './mirror.ts'
 export type Kind = 'Подклейки' | 'Запчасти'
 export interface RecordData {
   id?: string
@@ -36,6 +37,10 @@ function record(c: Card): RecordData {
   const { text, base, problem, timer, editing, ...row } = c
   return structuredClone(row)
 }
+export type MoveEntry = { from: string; to: string; hash: string }
+export type LocationMove = { source: string; target: string | null; entries: MoveEntry[] }
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+const samePath = (a: string, b: string) => a.toLocaleLowerCase() === b.toLocaleLowerCase()
 export interface Storage {
   read(path: string): Promise<string>
   create(path: string, text: string): Promise<void>
@@ -43,12 +48,16 @@ export interface Storage {
   trash(path: string, base: string): Promise<void>
   move?(from: string, to: string): Promise<string>
   exists?(path: string): boolean
-  index(data: RecordData[], undo: Removed[]): Promise<void>
+  moveStrict?(from: string, to: string, base: string): Promise<void>
+  checkTarget?(path: string): void
+  index(data: RecordData[], undo: Removed[], locations: Location[], migration?: LocationMove): Promise<void>
 }
 
 export class Notebook {
   cards: Card[] = []
   undo: Removed[] = []
+  locations: Location[] = []
+  migration?: LocationMove
   pending = Promise.resolve()
   timer?: number
   io: Storage
@@ -57,8 +66,21 @@ export class Notebook {
     this.io = io
     this.alert = alert
   }
-  async load(rows: StoredRecord[], undo: Removed[] = []) {
+  async load(rows: StoredRecord[], undo: Removed[] = [], locations: Location[] = [], migration?: LocationMove) {
+    this.locations = structuredClone(locations)
+    this.migration = migration && structuredClone(migration)
     this.undo = structuredClone(undo)
+    rows = structuredClone(rows)
+    // Recover an interrupted rename before attempting to open a missing old path.
+    for (const step of this.migration?.entries ?? []) {
+      const row = rows.find((r) => r.path === step.from)
+      if (!row || this.io.exists?.(step.from) || !this.io.exists?.(step.to)) continue
+      try {
+        if (digest(await this.io.read(step.to)) !== step.hash) continue
+        row.path = step.to
+        row.mirrored = true
+      } catch {}
+    }
     // An interrupted removal can leave both the old row and the recovery record.
     // If its file still exists the removal never committed.
     rows = rows.filter((r) => {
@@ -97,7 +119,7 @@ export class Notebook {
     const created = Date.now()
     const date = new Date(created).toISOString().replaceAll(':', '-').replace('T', ' ').slice(0, 19)
     const folder = name !== undefined
-    const dir = kind === 'Запчасти' ? 'Материалы/' + kind : directory(home, folder)
+    const dir = kind === 'Запчасти' ? 'Материалы/' + kind : directory(home, folder, false, this.locations)
     const title = safeName(name ?? '') || date + ' ' + crypto.randomUUID().slice(0, 8)
     let path = dir + '/' + title + '.md'
     for (let i = 2; this.io.exists?.(path) || this.cards.some((c) => c.path === path); i++)
@@ -130,6 +152,16 @@ export class Notebook {
   }
   // Update identities synchronously, then serialize disk moves with pending edits.
   rename(old: string, next: string) {
+    this.locations = this.locations.map((l) => ({ source: renamed(l.source, old, next), target: renamed(l.target, old, next) }))
+    if (this.migration) {
+      const m = this.migration
+      m.source = renamed(m.source, old, next)
+      if (m.target) m.target = renamed(m.target, old, next)
+      for (const step of m.entries) {
+        if (step.from !== old) step.from = renamed(step.from, old, next)
+        if (step.to !== old) step.to = renamed(step.to, old, next)
+      }
+    }
     const moved: Card[] = []
     for (const { row } of this.undo) {
       row.home = renamed(row.home, old, next)
@@ -186,7 +218,7 @@ export class Notebook {
     return this.enqueue(async () => {
       for (const c of cards) {
         if (!c.mirrored || !this.cards.includes(c)) continue
-        const target = directory(c.home, c.folder, c.archived) + '/' + leaf(c.path)
+        const target = directory(c.home, c.folder, c.archived, this.locations) + '/' + leaf(c.path)
         if (target === c.path) continue
         if (c.base === null) c.path = target
         else if (this.io.move) {
@@ -200,6 +232,109 @@ export class Notebook {
       await this.writeIndex()
     })
   }
+  // Explicit storage changes are journaled before touching any Markdown file.
+  // Conflicts are detected for the whole plan before a single rename.
+  async changeLocation(scope: string, destination: string | null) {
+    const source = catalog(scope), target = destination === null ? null : catalog(destination)
+    await this.flush()
+    return this.enqueue(async () => {
+      if (this.migration) {
+        if (this.migration.source !== source || this.migration.target !== target)
+          throw Error('Сначала заверши предыдущий перенос подклеек.')
+        await this.finishLocationMove()
+        return
+      }
+      if (!this.io.moveStrict || !this.io.exists) throw Error('Перенос каталогов недоступен.')
+      const inside = (a: string, b: string) => under(a.toLocaleLowerCase(), b.toLocaleLowerCase())
+      const next = this.locations.filter((l) => l.source !== source)
+      if (target) {
+        if (inside(source, target) || next.some((l) =>
+          inside(target, l.target) || inside(l.target, target) || inside(l.source, target) || inside(source, l.target)))
+          throw Error('Каталог подклеек пересекается с каталогом рукописи или другой настройкой.')
+        next.push({ source, target })
+      }
+      const inScope = (row: RecordData) => row.kind === 'Подклейки' && under(row.home, source) &&
+        !next.some((l) => l.source !== source && under(l.source, source) && under(row.home, l.source))
+      const destinationOf = (row: RecordData) => directory(row.home, row.folder, row.archived, next) + '/' + leaf(row.path)
+      const entries: MoveEntry[] = [], targets = new Set<string>()
+      const rows = this.cards.filter(inScope)
+      if (target && this.cards.some((c) => !inScope(c) && inside(c.path, target)))
+        throw Error('В выбранном каталоге уже находятся подклейки другого произведения или запчасти.')
+      for (const c of rows) {
+        if (c.problem || c.editing || c.text !== c.base || c.base === null)
+          throw Error('Сначала сохрани и закрой подклейку «' + leaf(c.path) + '».')
+        const to = destinationOf(c)
+        if (c.path === to) continue
+        if (samePath(c.path, to) || this.io.exists(to) || [...targets].some((p) => inside(to, p) || inside(p, to)) ||
+            this.cards.some((other) => other !== c && samePath(other.path, to)))
+          throw Error('Путь уже занят: «' + to + '». Ничего не перенесено.')
+        this.io.checkTarget?.(to)
+        if (await this.io.read(c.path) !== c.base)
+          throw Error('Подклейка изменена извне: «' + c.path + '». Ничего не перенесено.')
+        targets.add(to.toLocaleLowerCase())
+        entries.push({ from: c.path, to, hash: digest(c.base) })
+      }
+      // Do not move unrelated legacy files. Deleted notes will be restored under
+      // the new catalog, and their original text/anchors remain in the journal.
+      const oldLocations = this.locations, oldUndo = structuredClone(this.undo)
+      const marked = rows.map((c) => [c, c.mirrored] as const)
+      this.locations = next
+      for (const c of rows) c.mirrored = true
+      for (const { row } of this.undo) if (inScope(row)) {
+        row.path = destinationOf(row)
+        row.mirrored = true
+      }
+      this.migration = { source, target, entries }
+      try { await this.writeIndex() } catch (e) {
+        this.locations = oldLocations
+        this.undo = oldUndo
+        this.migration = undefined
+        for (const [c, flag] of marked) if (flag) c.mirrored = true; else delete c.mirrored
+        throw e
+      }
+      await this.finishLocationMove()
+    })
+  }
+  resumeLocationMove() {
+    return this.enqueue(() => this.finishLocationMove())
+  }
+  private async finishLocationMove() {
+    const m = this.migration
+    if (!m) return
+    if (!this.io.moveStrict || !this.io.exists) throw Error('Перенос каталогов недоступен.')
+    while (m.entries.length) {
+      const step = m.entries[0]
+      const c = this.cards.find((r) => r.path === step.from || r.path === step.to)
+      if (!c || c.problem || c.editing || c.text !== c.base)
+        throw Error('Перенос остановлен: проверь подклейку «' + step.from + '».')
+      if (this.io.exists(step.from)) {
+        if (this.io.exists(step.to)) throw Error('Перенос остановлен: путь занят «' + step.to + '».')
+        const text = await this.io.read(step.from)
+        if (text !== c.base || c.path !== step.from)
+          throw Error('Файл изменён после начала переноса: «' + step.from + '».')
+        // If a user saved new edits while a failed move was suspended, the
+        // current verified source is still the authoritative Markdown file.
+        const currentHash = digest(text)
+        if (currentHash !== step.hash) {
+          const previousHash = step.hash
+          step.hash = currentHash
+          try { await this.writeIndex() } catch (e) { step.hash = previousHash; throw e }
+        }
+        this.io.checkTarget?.(step.to)
+        await this.io.moveStrict(step.from, step.to, text)
+      } else if (!this.io.exists(step.to) || digest(await this.io.read(step.to)) !== step.hash) {
+        throw Error('Не удалось подтвердить путь подклейки «' + step.from + '».')
+      }
+      c.path = step.to
+      c.mirrored = true
+      m.entries.shift()
+      // Each completed step is durable; the previous plan recovers a crash
+      // between the file rename and this index write using its content hash.
+      try { await this.writeIndex() } catch (e) { m.entries.unshift(step); throw e }
+    }
+    this.migration = undefined
+    try { await this.writeIndex() } catch (e) { this.migration = m; throw e }
+  }
   enqueue(fn: () => Promise<void>) {
     const job = this.pending.then(fn)
     this.pending = job.catch((e) => this.alert(String(e)))
@@ -207,7 +342,7 @@ export class Notebook {
   }
   writeIndex() {
     const rows = this.cards.filter((c) => c.base !== null).map(record)
-    return this.io.index(rows, structuredClone(this.undo))
+    return this.io.index(rows, structuredClone(this.undo), structuredClone(this.locations), this.migration && structuredClone(this.migration))
   }
   schedule() {
     clearTimeout(this.timer)

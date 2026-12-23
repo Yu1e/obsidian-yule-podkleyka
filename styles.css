@@ -6,7 +6,9 @@ body :is(.mm-panel, .mm-sources) {
   --mm-hover: #e9e9e9;
   --mm-ink: #222;
   --mm-muted: #5c5c5c;
-  --mm-faint: #808080;
+  --mm-faint: #c8c8c8;
+  --mm-tab-accent: #c3afd9;
+  --mm-active-quote: #94b1b1;
   --mm-accent: #7141bf;
   --mm-warning: #995400;
   color: var(--mm-ink) !important;
@@ -19,7 +21,9 @@ body.theme-dark :is(.mm-panel, .mm-sources) {
   --mm-hover: #343434;
   --mm-ink: #dadada;
   --mm-muted: #b3b3b3;
-  --mm-faint: #919191;
+  --mm-faint: #535353;
+  --mm-tab-accent: #7b689a;
+  --mm-active-quote: #354d4d;
   --mm-accent: #c5a5ff;
   --mm-warning: #ffc373;
   color: var(--mm-ink) !important;
@@ -521,3 +525,19 @@ body .view-content .mm-panel .mm-card:is(.is-active, .mm-hit) {
     flex-basis: calc(100% - 1em - 6px);
   }
 }
+
+/* Keep the manuscript and note body unchanged; soften only panel chrome. */
+.mm-panel .mm-tabs button.is-active {
+  color: var(--mm-tab-accent) !important;
+}
+body .mm-panel .mm-card.mm-hit .mm-title {
+  color: var(--mm-active-quote) !important;
+}
+.mm-panel .clickable-icon:focus-visible,
+.mm-panel .mm-tabs button:focus-visible {
+  color: var(--mm-ink) !important;
+}
+
+.mm-location-form { display: grid; gap: 8px; }
+.mm-location-form > select, .mm-location-form > input { width: 100%; }
+.mm-location-form > label { font-weight: 500; }
