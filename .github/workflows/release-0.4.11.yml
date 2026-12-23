@@ -1,0 +1,62 @@
+name: Publish yule-podkleyka 0.4.11
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.11.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '25e720dc7baa4d3e451ac03d6598fd1cee13b145'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 25e720dc7baa4d3e451ac03d6598fd1cee13b145
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 25e720dc7baa4d3e451ac03d6598fd1cee13b145
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          f747b563c3159c589c3b1be4d78fc2390695f004187d44bf5df1bc60889ccfb1  main.js
+          3a8add58a46e32f8612bd6db9124ea7fe6a44edfd09fd8ea8abfe017aafa71ab  manifest.json
+          b7aedc5122c7a8145624e4bb27404e1c8685e9f558320ff4971889e9ca415574  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.11.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.11.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.11.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Для перепривязки достаточно переместить курсор в новое место, даже если событие mouseup не дошло до редактора. Выделение работает как раньше.
+          - Без указания места подтверждение остаётся недоступным. Изменение текста инвалидирует предложенную привязку; остальные привязки и текст не изменяются.
+          - 103 автоматических теста. Реальная проверка в Obsidian на Windows пока не выполнена.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 0.4.11
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.11 main.js manifest.json styles.css yule-podkleyka-0.4.11.zip \
+            --target 25e720dc7baa4d3e451ac03d6598fd1cee13b145 --title 'yule-podkleyka 0.4.11' --notes-file notes.md
