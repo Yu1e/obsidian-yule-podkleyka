@@ -12,6 +12,7 @@ export interface Index {
   recoveryId?: string
   width?: number
   shown?: boolean
+  compact?: boolean
   managed?: string[]
   locations?: Location[]
   locationMove?: LocationMove

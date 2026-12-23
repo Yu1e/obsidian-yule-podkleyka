@@ -1735,6 +1735,7 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "view");
     __publicField(this, "path", "");
     __publicField(this, "shown", false);
+    __publicField(this, "compact", false);
     __publicField(this, "selected");
     __publicField(this, "origin");
     __publicField(this, "kind", "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438");
@@ -1830,6 +1831,7 @@ var Margins = class extends import_obsidian.Plugin {
     if (snapshot2) this.recovery = new Recovery(snapshot2.memory);
     if (this.stopped) return;
     this.shown = data.shown !== false;
+    this.compact = this.shown && data.compact === true;
     this.width = data?.width ?? 320;
     const managed = new Set(data?.managed ?? []);
     const ensure = async (path) => {
@@ -1919,6 +1921,7 @@ var Margins = class extends import_obsidian.Plugin {
           if (migration) index.locationMove = migration;
           else delete index.locationMove;
           if (!this.shown || data.shown !== void 0) index.shown = this.shown;
+          if (this.compact || data.compact !== void 0) index.compact = this.compact;
           if (this.width !== 320 || data.width !== void 0) index.width = this.width;
           if (managed.size || data.managed !== void 0) index.managed = [...managed];
           if (disk) await disk.save({ index, undo, memory: structuredClone(this.recovery.memory) });
@@ -2030,6 +2033,7 @@ var Margins = class extends import_obsidian.Plugin {
     };
     command("add", "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", () => this.add());
     command("toggle", "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0438\u043B\u0438 \u0441\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", () => this.toggle());
+    command("compact", "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u0438\u043B\u0438 \u0440\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", () => this.setCompact(!this.compact));
     command("link", "\u0421\u0432\u044F\u0437\u0430\u0442\u044C \u0441 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u043E\u0439", () => this.link());
     command("cut", "\u0421\u043D\u044F\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438", () => this.spare(true));
     command("copy", "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438 \u043F\u0435\u0440\u0435\u0434 \u043F\u0440\u0430\u0432\u043A\u043E\u0439", () => this.spare(false));
@@ -2353,7 +2357,7 @@ var Margins = class extends import_obsidian.Plugin {
         if (p.lost) new import_obsidian.Notice("\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E. \u041D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C\xBB, \u0437\u0430\u0442\u0435\u043C \u0443\u043A\u0430\u0436\u0438 \u043C\u0435\u0441\u0442\u043E.");
         else this.jump(card, p);
         this.panel?.reveal(card);
-      } else if (this.shown && !this.panel) this.show();
+      } else if (this.shown && !this.panel) this.show(false);
       else {
         this.panel?.render();
         this.repaint();
@@ -2510,7 +2514,11 @@ var Margins = class extends import_obsidian.Plugin {
       adjust();
     };
   }
-  show() {
+  show(expand = true) {
+    if (expand && this.compact) {
+      this.setCompact(false);
+      return;
+    }
     if (!this.shown) {
       this.shown = true;
       this.book.schedule();
@@ -2523,6 +2531,27 @@ var Margins = class extends import_obsidian.Plugin {
     this.panel.render();
     this.repaint();
   }
+  setCompact(value) {
+    if (!this.current()) return;
+    if (!this.panel) {
+      this.compact = value;
+      this.show(false);
+      this.book.schedule();
+      return;
+    }
+    if (this.compact === value) return;
+    const restore = this.rememberViewport();
+    this.panel.el.querySelector(".mm-card textarea:focus")?.blur();
+    this.compact = value;
+    this.pending = void 0;
+    this.placesOpen = false;
+    this.book.schedule();
+    this.panel.render();
+    this.book.flush();
+    this.cm?.focus();
+    restore();
+    this.repaint();
+  }
   toggle() {
     if (!this.shown) {
       this.show();
@@ -2530,6 +2559,8 @@ var Margins = class extends import_obsidian.Plugin {
     }
     const cm = this.cm, restore = this.rememberViewport();
     this.shown = false;
+    this.compact = false;
+    this.panel?.el.querySelector(".mm-card textarea:focus")?.blur();
     this.destination = void 0;
     this.panel?.destroy();
     this.panel = void 0;
@@ -2816,6 +2847,10 @@ var Panel = class {
     __publicField(this, "partPlus");
     __publicField(this, "raf", 0);
     __publicField(this, "observer");
+    __publicField(this, "rail");
+    __publicField(this, "railHeader");
+    __publicField(this, "railMarkers");
+    __publicField(this, "markerButtons", /* @__PURE__ */ new Map());
     __publicField(this, "tail", 0);
     __publicField(this, "releaseTail", () => {
       if (this.tail) this.setHeight(this.tail);
@@ -2936,7 +2971,16 @@ var Panel = class {
     }
     const settings = action(tabs, "\u041A\u0430\u0442\u0430\u043B\u043E\u0433 \u043F\u043E\u0434\u043A\u043B\u0435\u0435\u043A", "settings", () => this.configureLocation());
     settings.onmousedown = (e) => e.preventDefault();
-    action(tabs, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.toggle());
+    const fold = action(tabs, "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-close", () => host.setCompact(true));
+    const close = action(tabs, "\u0417\u0430\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "x", () => host.toggle());
+    fold.onmousedown = close.onmousedown = (e) => e.preventDefault();
+    this.rail = this.el.createDiv("mm-rail");
+    this.railHeader = this.rail.createDiv("mm-rail-header");
+    const unfold = action(this.railHeader, "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "panel-right-open", () => host.setCompact(false));
+    const railClose = action(this.railHeader, "\u0417\u0430\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C", "x", () => host.toggle());
+    unfold.onmousedown = railClose.onmousedown = (e) => e.preventDefault();
+    this.railMarkers = this.rail.createDiv("mm-rail-markers");
+    this.rail.hidden = !host.compact;
     this.upper = controls.createDiv("mm-upper");
     this.partPlus = action(
       controls,
@@ -2954,6 +2998,7 @@ var Panel = class {
     this.observer.observe(this.list);
     this.observer.observe(cm.scrollDOM);
     this.observer.observe(tabs);
+    this.observer.observe(this.railHeader);
     this.observer.observe(cm.contentDOM);
     scroller.addEventListener("scroll", this.releaseTail, { passive: true });
   }
@@ -2985,7 +3030,7 @@ var Panel = class {
   }
   setWidth() {
     const scroller = this.cm.scrollDOM;
-    const width = Math.min(this.host.width, scroller.clientWidth * 0.65);
+    const width = this.host.compact ? 48 : Math.min(this.host.width, scroller.clientWidth * 0.65);
     scroller.style.setProperty("--mm-width", width + "px");
   }
   foldOutside(pos) {
@@ -3159,6 +3204,13 @@ var Panel = class {
   }
   render() {
     const h = this.host;
+    this.el.toggleClass("mm-compact", h.compact);
+    this.rail.hidden = !h.compact;
+    this.setWidth();
+    if (h.compact) {
+      this.layout();
+      return;
+    }
     const local = h.book.here(h.path).filter((c) => !h.removing.has(c));
     const part = folders(h.path).length >= 2 ? h.book.inFolder(parent(h.path)).filter((c) => !h.removing.has(c)) : [];
     const groups = {
@@ -3207,6 +3259,10 @@ var Panel = class {
   }
   active() {
     const h = this.host;
+    if (h.compact) {
+      this.layout();
+      return;
+    }
     for (const [c, r] of this.rows) {
       r.el.toggleClass("is-active", c === h.selected);
       r.el.toggleClass("mm-hit", h.highlights.has(c));
@@ -3272,6 +3328,70 @@ var Panel = class {
       this.positionRows();
     });
   }
+  positionMarkers(top, base) {
+    const h = this.host, cm = this.cm;
+    const anchors = [];
+    const inset = this.railHeader.offsetHeight + 3;
+    for (const c of h.book.here(h.path)) {
+      if (c.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" || h.removing.has(c)) continue;
+      for (const p of c.places) {
+        if (p.path !== h.path) continue;
+        let y;
+        if (p.title) {
+          const title = cm.scrollDOM.querySelector(".inline-title");
+          y = title?.getClientRects().length ? title.getBoundingClientRect().top - top : inset;
+        } else {
+          const at = p.lost ? p.boundary : p.from;
+          if (at === void 0 || at < 0 || at > cm.state.doc.length) continue;
+          const rect = cm.coordsAtPos(at);
+          y = rect ? (rect.top + rect.bottom) / 2 - top - 8 : base + cm.lineBlockAt(at).top;
+        }
+        if (Number.isFinite(y)) anchors.push({ c, p, y: Math.max(inset, y) });
+      }
+    }
+    anchors.sort((a, b) => a.y - b.y || comparePlaces(a.p, b.p));
+    const groups = [];
+    for (const a of anchors) {
+      const prev = groups.at(-1);
+      if (prev && a.y - prev[0].y < 18) prev.push(a);
+      else groups.push([a]);
+    }
+    const keys = /* @__PURE__ */ new Set();
+    for (const group of groups) {
+      const key2 = group.map(({ p }) => p.id).join("|");
+      keys.add(key2);
+      let b = this.markerButtons.get(key2);
+      const label = group.map(({ p }) => (p.lost ? "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430: " : "") + shortQuote(p)).join("\n");
+      if (!b) {
+        b = action(this.railMarkers, label, "message-square", () => {
+        });
+        b.onmousedown = (e) => e.preventDefault();
+        b.addClass("mm-rail-marker");
+        if (group.length > 1) b.createSpan({ text: String(group.length), cls: "mm-rail-count" });
+        this.markerButtons.set(key2, b);
+      }
+      b.onclick = (event) => {
+        event.stopPropagation();
+        if (!h.current() || h.panel !== this || !h.compact) return;
+        const { c, p } = group[0];
+        if (!h.book.cards.includes(c) || !c.places.includes(p) || p.path !== h.path) return;
+        h.kind = "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
+        if (group.length === 1) h.choose(c, p);
+        h.setCompact(false);
+        if (group.length === 1) h.panel?.reveal(c);
+      };
+      b.title = label;
+      b.setAttribute("aria-label", label);
+      b.style.top = group[0].y + "px";
+      b.toggleClass("mm-rail-hit", group.some(({ c }) => h.highlights.has(c)));
+      b.toggleClass("mm-rail-lost", group.some(({ p }) => p.lost));
+    }
+    for (const [key2, b] of this.markerButtons)
+      if (!keys.has(key2)) {
+        b.remove();
+        this.markerButtons.delete(key2);
+      }
+  }
   positionRows() {
     if (!this.el.isConnected) return;
     this.setWidth();
@@ -3279,11 +3399,16 @@ var Panel = class {
     const viewport = scroller.clientHeight;
     this.el.style.setProperty("--mm-viewport", viewport + "px");
     const style = getComputedStyle(scroller);
-    this.controls.style.top = -(parseFloat(style.paddingTop) || 0) + "px";
+    this.controls.style.top = this.railHeader.style.top = -(parseFloat(style.paddingTop) || 0) + "px";
     const contentHeight = cm.contentHeight;
     const top = this.el.getBoundingClientRect().top;
     const base = cm.documentTop - top;
     const height = Math.max(viewport, base + contentHeight + (parseFloat(style.paddingBottom) || 0));
+    if (this.host.compact) {
+      this.positionMarkers(top, base);
+      this.setHeight(height);
+      return;
+    }
     if (this.host.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") {
       const pos = cm.state.selection.main.head;
       const rect = cm.coordsAtPos(pos);

@@ -106,8 +106,8 @@ body.theme-dark :is(.mm-panel, .mm-sources) {
 }
 .mm-tabs {
   position: relative;
-  flex-wrap: wrap;
-  padding: 5px calc(var(--mm-control-size) + 14px) 5px 6px;
+  flex-wrap: nowrap;
+  padding: 5px 6px;
   border-bottom: 1px solid var(--mm-border) !important;
 }
 .mm-tabs button {
@@ -399,10 +399,10 @@ input.mm-name {
   outline: none;
 }
 .mm-panel .mm-tabs .clickable-icon {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
+  position: static;
+  flex: 0 0 auto;
+  align-self: center;
+  transform: none;
 }
 .mm-panel.mm-chapter {
   padding-left: var(--mm-gutter);
@@ -541,3 +541,63 @@ body .mm-panel .mm-card.mm-hit .mm-title {
 .mm-location-form { display: grid; gap: 8px; }
 .mm-location-form > select, .mm-location-form > input { width: 100%; }
 .mm-location-form > label { font-weight: 500; }
+
+/* Compact panel: the full-width toolbar and cards are replaced by a narrow rail. */
+.mm-panel.mm-compact {
+  padding-left: 0;
+}
+.mm-panel.mm-compact > :is(.mm-controls, .mm-list, .mm-handle, .mm-floating, .mm-spare-tools) {
+  display: none !important;
+}
+.mm-panel .mm-rail {
+  display: contents;
+}
+.mm-panel .mm-rail-header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 1px;
+  z-index: 4;
+  background: var(--mm-panel) !important;
+  border-bottom: 1px solid var(--mm-border);
+}
+.mm-panel .mm-rail-header .clickable-icon {
+  padding: 3px 1px;
+  min-width: 0;
+  max-width: 22px;
+}
+.mm-panel .mm-rail-markers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mm-panel .mm-rail-marker {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  left: 2px;
+  right: 2px;
+  height: 17px;
+  padding: 0 2px;
+  background: transparent !important;
+  pointer-events: auto;
+  color: var(--mm-faint) !important;
+}
+.mm-panel .mm-rail-marker svg {
+  width: 13px !important;
+  height: 13px !important;
+}
+.mm-panel .mm-rail-count {
+  font-size: 10px;
+}
+.mm-panel .mm-rail-marker.mm-rail-hit {
+  color: var(--mm-accent) !important;
+}
+.mm-panel .mm-rail-marker.mm-rail-lost {
+  color: var(--mm-warning) !important;
+}

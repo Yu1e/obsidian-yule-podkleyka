@@ -105,6 +105,7 @@ export default class Margins extends Plugin {
   view?: MarkdownView
   path = ''
   shown = false
+  compact = false
   selected?: Card
   origin?: Place
   kind: Tab = 'Подклейки'
@@ -199,6 +200,7 @@ export default class Margins extends Plugin {
     if (snapshot) this.recovery = new Recovery(snapshot.memory)
     if (this.stopped) return
     this.shown = data.shown !== false
+    this.compact = this.shown && data.compact === true
     this.width = data?.width ?? 320
     const managed = new Set<string>(data?.managed ?? [])
     const ensure = async (path: string) => {
@@ -302,6 +304,7 @@ export default class Margins extends Plugin {
           if (migration) index.locationMove = migration
           else delete index.locationMove
           if (!this.shown || data.shown !== undefined) index.shown = this.shown
+          if (this.compact || data.compact !== undefined) index.compact = this.compact
           if (this.width !== 320 || data.width !== undefined) index.width = this.width
           if (managed.size || data.managed !== undefined) index.managed = [...managed]
           if (disk) await disk.save({ index, undo, memory: structuredClone(this.recovery.memory) })
@@ -423,6 +426,7 @@ export default class Margins extends Plugin {
     }
     command('add', 'Добавить подклейку', () => this.add())
     command('toggle', 'Показать или скрыть панель', () => this.toggle())
+    command('compact', 'Свернуть или развернуть панель', () => this.setCompact(!this.compact))
     command('link', 'Связать с активной подклейкой', () => this.link())
     command('cut', 'Снять в запчасти', () => this.spare(true))
     command('copy', 'Сохранить в запчасти перед правкой', () => this.spare(false))
@@ -847,7 +851,7 @@ export default class Margins extends Plugin {
         if (p.lost) new Notice('Место не найдено. Нажми «Перепривязать», затем укажи место.')
         else this.jump(card, p)
         this.panel?.reveal(card)
-      } else if (this.shown && !this.panel) this.show()
+      } else if (this.shown && !this.panel) this.show(false)
       else {
         this.panel?.render()
         this.repaint()
@@ -1049,7 +1053,11 @@ export default class Margins extends Plugin {
       adjust()
     }
   }
-  show() {
+  show(expand = true) {
+    if (expand && this.compact) {
+      this.setCompact(false)
+      return
+    }
     if (!this.shown) {
       this.shown = true
       this.book.schedule()
@@ -1062,6 +1070,27 @@ export default class Margins extends Plugin {
     this.panel.render()
     this.repaint()
   }
+  setCompact(value: boolean) {
+    if (!this.current()) return
+    if (!this.panel) {
+      this.compact = value
+      this.show(false)
+      this.book.schedule()
+      return
+    }
+    if (this.compact === value) return
+    const restore = this.rememberViewport()
+    this.panel.el.querySelector<HTMLTextAreaElement>('.mm-card textarea:focus')?.blur()
+    this.compact = value
+    this.pending = undefined
+    this.placesOpen = false
+    this.book.schedule()
+    this.panel.render()
+    this.book.flush()
+    this.cm?.focus()
+    restore()
+    this.repaint()
+  }
   toggle() {
     if (!this.shown) {
       this.show()
@@ -1070,6 +1099,8 @@ export default class Margins extends Plugin {
     const cm = this.cm!,
       restore = this.rememberViewport()
     this.shown = false
+    this.compact = false
+    this.panel?.el.querySelector<HTMLTextAreaElement>('.mm-card textarea:focus')?.blur()
     this.destination = undefined
     this.panel?.destroy()
     this.panel = undefined
@@ -1400,6 +1431,10 @@ class Panel {
   partPlus: HTMLButtonElement
   raf = 0
   observer: ResizeObserver
+  rail: HTMLElement
+  railHeader: HTMLElement
+  railMarkers: HTMLElement
+  markerButtons = new Map<string, HTMLButtonElement>()
   constructor(host: Margins, v: MarkdownView, cm: EditorView) {
     this.host = host
     this.cm = cm
@@ -1544,7 +1579,16 @@ class Panel {
     }
     const settings = action(tabs, 'Каталог подклеек', 'settings', () => this.configureLocation())
     settings.onmousedown = (e) => e.preventDefault()
-    action(tabs, 'Свернуть панель', 'panel-right-close', () => host.toggle())
+    const fold = action(tabs, 'Свернуть панель', 'panel-right-close', () => host.setCompact(true))
+    const close = action(tabs, 'Закрыть панель', 'x', () => host.toggle())
+    fold.onmousedown = close.onmousedown = (e) => e.preventDefault()
+    this.rail = this.el.createDiv('mm-rail')
+    this.railHeader = this.rail.createDiv('mm-rail-header')
+    const unfold = action(this.railHeader, 'Развернуть панель', 'panel-right-open', () => host.setCompact(false))
+    const railClose = action(this.railHeader, 'Закрыть панель', 'x', () => host.toggle())
+    unfold.onmousedown = railClose.onmousedown = (e) => e.preventDefault()
+    this.railMarkers = this.rail.createDiv('mm-rail-markers')
+    this.rail.hidden = !host.compact
     this.upper = controls.createDiv('mm-upper')
     this.partPlus = action(controls, 'Добавить подклейку к этой части', 'plus', () =>
       this.addFolder(),
@@ -1559,6 +1603,7 @@ class Panel {
     this.observer.observe(this.list)
     this.observer.observe(cm.scrollDOM)
     this.observer.observe(tabs)
+    this.observer.observe(this.railHeader)
     this.observer.observe(cm.contentDOM)
     scroller.addEventListener('scroll', this.releaseTail, { passive: true })
   }
@@ -1595,7 +1640,7 @@ class Panel {
   }
   private setWidth() {
     const scroller = this.cm.scrollDOM
-    const width = Math.min(this.host.width, scroller.clientWidth * 0.65)
+    const width = this.host.compact ? 48 : Math.min(this.host.width, scroller.clientWidth * 0.65)
     scroller.style.setProperty('--mm-width', width + 'px')
   }
   foldOutside(pos: number) {
@@ -1786,6 +1831,13 @@ class Panel {
   }
   render() {
     const h = this.host
+    this.el.toggleClass('mm-compact', h.compact)
+    this.rail.hidden = !h.compact
+    this.setWidth()
+    if (h.compact) {
+      this.layout()
+      return
+    }
     const local = h.book.here(h.path).filter((c) => !h.removing.has(c))
     const part =
       folders(h.path).length >= 2
@@ -1842,6 +1894,7 @@ class Panel {
   }
   active() {
     const h = this.host
+    if (h.compact) { this.layout(); return }
     for (const [c, r] of this.rows) {
       r.el.toggleClass('is-active', c === h.selected)
       r.el.toggleClass('mm-hit', h.highlights.has(c))
@@ -1912,6 +1965,72 @@ class Panel {
       this.positionRows()
     })
   }
+  private positionMarkers(top: number, base: number) {
+    const h = this.host, cm = this.cm
+    const anchors: Array<{ c: Card; p: Place; y: number }> = []
+    const inset = this.railHeader.offsetHeight + 3
+    for (const c of h.book.here(h.path)) {
+      if (c.kind !== 'Подклейки' || h.removing.has(c)) continue
+      for (const p of c.places) {
+        if (p.path !== h.path) continue
+        let y: number
+        if (p.title) {
+          const title = cm.scrollDOM.querySelector<HTMLElement>('.inline-title')
+          y = title?.getClientRects().length ? title.getBoundingClientRect().top - top : inset
+        } else {
+          const at = p.lost ? p.boundary : p.from
+          if (at === undefined || at < 0 || at > cm.state.doc.length) continue
+          const rect = cm.coordsAtPos(at)
+          y = rect ? (rect.top + rect.bottom) / 2 - top - 8 : base + cm.lineBlockAt(at).top
+        }
+        if (Number.isFinite(y)) anchors.push({ c, p, y: Math.max(inset, y) })
+      }
+    }
+    anchors.sort((a, b) => a.y - b.y || comparePlaces(a.p, b.p))
+    // At the same line (or where the marks would overlap), show one icon
+    // and the number of bindings. Expanding reveals all corresponding notes.
+    const groups: typeof anchors[] = []
+    for (const a of anchors) {
+      const prev = groups.at(-1)
+      if (prev && a.y - prev[0].y < 18) prev.push(a)
+      else groups.push([a])
+    }
+    const keys = new Set<string>()
+    for (const group of groups) {
+      const key = group.map(({ p }) => p.id).join('|')
+      keys.add(key)
+      let b = this.markerButtons.get(key)
+      const label = group.map(({ p }) => (p.lost ? 'Нужна перепривязка: ' : '') + shortQuote(p)).join('\n')
+      if (!b) {
+        b = action(this.railMarkers, label, 'message-square', () => {})
+        b.onmousedown = (e) => e.preventDefault()
+        b.addClass('mm-rail-marker')
+        if (group.length > 1) b.createSpan({ text: String(group.length), cls: 'mm-rail-count' })
+        this.markerButtons.set(key, b)
+      }
+      // Recovery can replace a Place object without changing its ID.
+      b.onclick = (event) => {
+        event.stopPropagation()
+        if (!h.current() || h.panel !== this || !h.compact) return
+        const { c, p } = group[0]
+        if (!h.book.cards.includes(c) || !c.places.includes(p) || p.path !== h.path) return
+        h.kind = 'Подклейки'
+        if (group.length === 1) h.choose(c, p)
+        h.setCompact(false)
+        if (group.length === 1) h.panel?.reveal(c)
+      }
+      b.title = label
+      b.setAttribute('aria-label', label)
+      b.style.top = group[0].y + 'px'
+      b.toggleClass('mm-rail-hit', group.some(({ c }) => h.highlights.has(c)))
+      b.toggleClass('mm-rail-lost', group.some(({ p }) => p.lost))
+    }
+    for (const [key, b] of this.markerButtons)
+      if (!keys.has(key)) {
+        b.remove()
+        this.markerButtons.delete(key)
+      }
+  }
   private positionRows() {
     if (!this.el.isConnected) return
     this.setWidth()
@@ -1920,11 +2039,16 @@ class Panel {
     const viewport = scroller.clientHeight
     this.el.style.setProperty('--mm-viewport', viewport + 'px')
     const style = getComputedStyle(scroller)
-    this.controls.style.top = -(parseFloat(style.paddingTop) || 0) + 'px'
+    this.controls.style.top = this.railHeader.style.top = -(parseFloat(style.paddingTop) || 0) + 'px'
     const contentHeight = cm.contentHeight
     const top = this.el.getBoundingClientRect().top
     const base = cm.documentTop - top
     const height = Math.max(viewport, base + contentHeight + (parseFloat(style.paddingBottom) || 0))
+    if (this.host.compact) {
+      this.positionMarkers(top, base)
+      this.setHeight(height)
+      return
+    }
     if (this.host.kind === 'Подклейки') {
       const pos = cm.state.selection.main.head
       const rect = cm.coordsAtPos(pos)
