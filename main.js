@@ -1777,6 +1777,7 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "generation", 0);
     __publicField(this, "additions", /* @__PURE__ */ new Map());
     __publicField(this, "loaded", false);
+    __publicField(this, "retryStartup");
     // editorInfoField may reference a mutable MarkdownView. Track the immutable
     // document and file we actually verified, not the view's previous file getter.
     __publicField(this, "trusted", /* @__PURE__ */ new WeakMap());
@@ -2024,7 +2025,9 @@ var Margins = class extends import_obsidian.Plugin {
           if (!v?.file || v.getMode() !== "source" || !cmOf(v) || this.isRecord(v.file.path))
             return false;
           if (!checking) {
+            const panelWasMissing = !this.panel;
             this.attach(v);
+            if (id === "toggle" && panelWasMissing && this.panel) return true;
             if (id === "toggle" || this.current()) fn();
           }
           return true;
@@ -2046,7 +2049,7 @@ var Margins = class extends import_obsidian.Plugin {
         return true;
       }
     });
-    this.switchView();
+    this.restoreStartupPanel();
     const paths = new Set(this.book.cards.flatMap((c) => c.places.map((p) => p.path)));
     for (const path of paths) {
       if (this.stopped) return;
@@ -2275,6 +2278,15 @@ var Margins = class extends import_obsidian.Plugin {
       new import_obsidian.Notice("\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u0433\u043B\u0430\u0432\u0443 \xAB" + p.path + "\xBB.");
     }
   }
+  // The workspace can announce its layout before the active markdown view
+  // has been reconstructed. Retry discovery without overriding a deliberate close.
+  restoreStartupPanel(attempt = 0) {
+    clearTimeout(this.retryStartup);
+    if (this.stopped) return;
+    this.switchView();
+    if (!this.shown || this.panel || this.view?.file || attempt >= 60) return;
+    this.retryStartup = window.setTimeout(() => this.restoreStartupPanel(attempt + 1), 250);
+  }
   switchView() {
     const v = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
     this.syncSources(!!this.view && !!v?.file && this.isRecord(v.file.path));
@@ -2288,7 +2300,10 @@ var Margins = class extends import_obsidian.Plugin {
   attach(v) {
     const path = v?.file?.path ?? "";
     if (this.view === v && this.path === path && (!this.panel || this.panel.el.isConnected && this.panel.cm === this.cm)) {
-      if (v && this.cm && !this.current()) this.resolvePlaces();
+      if (v && this.cm) {
+        if (!this.current()) this.resolvePlaces();
+        else if (this.shown && !this.panel) this.show(false);
+      }
       return;
     }
     this.reading++;
@@ -2326,8 +2341,8 @@ var Margins = class extends import_obsidian.Plugin {
     clearTimeout(this.retryDoc);
     if (this.stopped || !v || !file || file.path !== path) return;
     const retry = () => {
-      if (version === this.reading && !this.stopped && attempt < 5)
-        this.retryDoc = window.setTimeout(() => this.resolvePlaces(attempt + 1), 40 * 2 ** attempt);
+      if (version === this.reading && !this.stopped && attempt < 32)
+        this.retryDoc = window.setTimeout(() => this.resolvePlaces(attempt + 1), Math.min(500, 40 * 2 ** attempt));
     };
     if (!cm || !this.owns(v, cm, file)) return retry();
     const doc = cm.state.doc;
@@ -2521,7 +2536,7 @@ var Margins = class extends import_obsidian.Plugin {
     }
     if (!this.shown) {
       this.shown = true;
-      this.book.schedule();
+      void this.book.sync();
     }
     if (!this.panel) {
       const restore = this.rememberViewport();
@@ -2553,8 +2568,14 @@ var Margins = class extends import_obsidian.Plugin {
     this.repaint();
   }
   toggle() {
-    if (!this.shown) {
-      this.show();
+    if (!this.panel || !this.shown) {
+      if (this.current()) this.show();
+      else {
+        this.shown = true;
+        this.compact = false;
+        void this.book.sync();
+        this.resolvePlaces();
+      }
       return;
     }
     const cm = this.cm, restore = this.rememberViewport();
@@ -2813,6 +2834,7 @@ var Margins = class extends import_obsidian.Plugin {
     this.stopped = true;
     clearTimeout(this.retry);
     clearTimeout(this.retryDoc);
+    clearTimeout(this.retryStartup);
     clearTimeout(this.scan);
     if (!this.loaded) return;
     this.unwatch();

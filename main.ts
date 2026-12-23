@@ -176,6 +176,7 @@ export default class Margins extends Plugin {
   private generation = 0
   private additions = new Map<string, string>()
   private loaded = false
+  private retryStartup?: number
   onload() {
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return
@@ -417,7 +418,11 @@ export default class Margins extends Plugin {
           if (!v?.file || v.getMode() !== 'source' || !cmOf(v) || this.isRecord(v.file.path))
             return false
           if (!checking) {
+            const panelWasMissing = !this.panel
             this.attach(v)
+            // Attaching a ready editor can itself restore a saved panel.
+            // A show request must not immediately hide the panel just restored.
+            if (id === 'toggle' && panelWasMissing && this.panel) return true
             if (id === 'toggle' || this.current()) fn()
           }
           return true
@@ -439,7 +444,7 @@ export default class Margins extends Plugin {
         return true
       },
     })
-    this.switchView()
+    this.restoreStartupPanel()
     // Hydrate only files referenced by the index, including closed chapters.
     const paths = new Set(this.book.cards.flatMap((c) => c.places.map((p) => p.path)))
     for (const path of paths) {
@@ -748,6 +753,15 @@ export default class Margins extends Plugin {
       new Notice('Не удалось открыть главу «' + p.path + '».')
     }
   }
+  // The workspace can announce its layout before the active markdown view
+  // has been reconstructed. Retry discovery without overriding a deliberate close.
+  private restoreStartupPanel(attempt = 0) {
+    clearTimeout(this.retryStartup)
+    if (this.stopped) return
+    this.switchView()
+    if (!this.shown || this.panel || this.view?.file || attempt >= 60) return
+    this.retryStartup = window.setTimeout(() => this.restoreStartupPanel(attempt + 1), 250)
+  }
   switchView() {
     const v = this.app.workspace.getActiveViewOfType(MarkdownView)
     this.syncSources(!!this.view && !!v?.file && this.isRecord(v.file.path))
@@ -765,7 +779,10 @@ export default class Margins extends Plugin {
       this.path === path &&
       (!this.panel || (this.panel.el.isConnected && this.panel.cm === this.cm))
     ) {
-      if (v && this.cm && !this.current()) this.resolvePlaces()
+      if (v && this.cm) {
+        if (!this.current()) this.resolvePlaces()
+        else if (this.shown && !this.panel) this.show(false)
+      }
       return
     }
     this.reading++
@@ -808,8 +825,8 @@ export default class Margins extends Plugin {
     clearTimeout(this.retryDoc)
     if (this.stopped || !v || !file || file.path !== path) return
     const retry = () => {
-      if (version === this.reading && !this.stopped && attempt < 5)
-        this.retryDoc = window.setTimeout(() => this.resolvePlaces(attempt + 1), 40 * 2 ** attempt)
+      if (version === this.reading && !this.stopped && attempt < 32)
+        this.retryDoc = window.setTimeout(() => this.resolvePlaces(attempt + 1), Math.min(500, 40 * 2 ** attempt))
     }
     if (!cm || !this.owns(v, cm, file)) return retry()
     const doc = cm.state.doc
@@ -1060,7 +1077,7 @@ export default class Margins extends Plugin {
     }
     if (!this.shown) {
       this.shown = true
-      this.book.schedule()
+      void this.book.sync()
     }
     if (!this.panel) {
       const restore = this.rememberViewport()
@@ -1092,8 +1109,16 @@ export default class Margins extends Plugin {
     this.repaint()
   }
   toggle() {
-    if (!this.shown) {
-      this.show()
+    // A missing panel is an invitation to show it, even when the persisted
+    // intention is already "shown" but startup verification has not finished.
+    if (!this.panel || !this.shown) {
+      if (this.current()) this.show()
+      else {
+        this.shown = true
+        this.compact = false
+        void this.book.sync()
+        this.resolvePlaces()
+      }
       return
     }
     const cm = this.cm!,
@@ -1393,6 +1418,7 @@ export default class Margins extends Plugin {
     this.stopped = true
     clearTimeout(this.retry)
     clearTimeout(this.retryDoc)
+    clearTimeout(this.retryStartup)
     clearTimeout(this.scan)
     if (!this.loaded) return
     this.unwatch()

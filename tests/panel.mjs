@@ -153,7 +153,7 @@ const docC = 'Яблоки на ветру.\nТихий сад.'
 const first = place(A, docA, 0, 4)
 const point = place(A, docA, 14)
 const third = place(B, docB, 0, 5)
-async function setup(t, rows, deferred = false, settings = {}) {
+async function setup(t, rows, deferred = false, settings = {}, silentFirst = false) {
   const plugin = new Margins()
   const files = new Map(rows.map((r) => [r.path, 'Заметка ' + r.path]))
   plugin.saved = { rows: structuredClone(rows), width: 320, managed: [], ...settings }
@@ -251,7 +251,8 @@ async function setup(t, rows, deferred = false, settings = {}) {
     current = views[i]
     plugin.switchView()
   }
-  open(0)
+  if (silentFirst) current = views[0]
+  else open(0)
   await tick(1)
   t.after(async () => {
     plugin.onunload()
@@ -783,6 +784,52 @@ test('Щелчок по абзацу и фокус поля сохраняют �
   assert.equal(cm.scrollDOM.querySelector('.mm-panel'), null)
   assert.equal(cm.scrollDOM.style.getPropertyValue('--mm-width'), '')
   assert.ok(!cm.scrollDOM.hasClass('mm-scroll'))
+})
+
+test('Панель восстанавливается после позднего появления редактора без события переключения', async (t) => {
+  const { h, views, files } = await setup(t, [row('заметка', [first])], false, { shown: true, compact: true }, true)
+  assert.equal(h.panel, undefined)
+  const before = new Map(files)
+  await tick(350)
+  assert.ok(h.panel)
+  assert.equal(h.compact, true)
+  assert.equal(h.panel.rail.hidden, false)
+  assert.deepEqual(files, before)
+  assert.equal(views[0].editor.cm.state.doc.toString(), docA)
+})
+
+test('Явно закрытая панель не открывается при позднем восстановлении редактора', async (t) => {
+  const { h } = await setup(t, [], false, { shown: false }, true)
+  await tick(350)
+  assert.equal(h.panel, undefined)
+  assert.equal(h.shown, false)
+})
+
+test('Проверка редактора продолжает ждать после прежнего предела повторов', async (t) => {
+  const { h, cm, files } = await setup(t, [row('заметка', [first])])
+  const before = new Map(files)
+  h.panel.destroy()
+  h.panel = undefined
+  h.trusted.delete(cm)
+  const read = h.app.vault.read
+  let calls = 0
+  h.app.vault.read = async f => f.path === A && ++calls === 1 ? 'ещё не загружено' : read(f)
+  h.resolvePlaces(5)
+  await tick(25)
+  assert.equal(h.panel, undefined)
+  await tick(600)
+  assert.ok(h.panel)
+  assert.equal(cm.state.doc.toString(), docA)
+  assert.deepEqual(files, before)
+})
+
+test('Команда показа восстанавливает отсутствующую панель за одно нажатие', async (t) => {
+  const { h } = await setup(t, [], false, { shown: true })
+  h.panel.destroy()
+  h.panel = undefined
+  commands.get('toggle').checkCallback(false)
+  assert.ok(h.panel)
+  assert.equal(h.shown, true)
 })
 
 test('Ручное закрытие и повторное открытие панели сохраняются при перезапуске', async (t) => {
