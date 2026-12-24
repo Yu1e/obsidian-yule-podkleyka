@@ -211,7 +211,6 @@ export default class Margins extends Plugin {
       this.panel?.foldOutside(-1)
     } else if (target.closest('.cm-content')) this.titleFocus = undefined
   }
-  inChapterTitle() { return this.inTitle() }
   private inTitle() {
     const container = this.view?.containerEl
     if (!container) return false
@@ -1408,6 +1407,16 @@ export default class Margins extends Plugin {
       this.navigating = false
     }
   }
+  // Don't select nearest words across whitespace or punctuation: without an
+  // explicit range, the caret must be inside or touch exactly one word.
+  spareRange() {
+    const cm = this.cm
+    if (!cm || this.inTitle()) return undefined
+    const { from, to, head } = cm.state.selection.main
+    if (from !== to) return { from, to }
+    const line = cm.state.doc.lineAt(head)
+    return wordRanges(line.text, head, line.from).find((r) => r.from <= head && head <= r.to)
+  }
   private savingSpare = false
   async spare(cut: boolean) {
     if (this.pending || this.savingSpare || !this.cm || !this.current()) return
@@ -1425,8 +1434,9 @@ export default class Margins extends Plugin {
       path = this.path
     const { kind, panel } = this
     const selection = cm.state.selection
-    const { from, to } = selection.main
-    if (from === to) return new Notice('Выдели фрагмент рукописи.')
+    const range = this.spareRange()
+    if (!range) return new Notice('Поставь курсор на слово или выдели фрагмент рукописи.')
+    const { from, to } = range
     const p = place(path, doc.toString(), from, to)
     const raw = await this.app.vault.read(this.file(path)).catch(() => null)
     if (
@@ -1670,7 +1680,7 @@ class Panel {
             host.panel === this &&
             host.kind !== 'Часть' && !host.pending &&
             !tools.hidden &&
-            !cm.state.selection.main.empty
+            host.spareRange()
           )
             void host.spare(cut)
         },
@@ -2004,7 +2014,7 @@ class Panel {
             ? this.folder
               ? 'Нажми «+», чтобы добавить подклейку к этой части.'
               : 'У главы нет каталога части.'
-            : 'Выдели текст в главе и нажми «Перенести в запчасти» или «Копировать в запчасти».',
+            : 'Поставь курсор на слово или выдели текст и нажми «Перенести в запчасти» или «Копировать в запчасти».',
       })
     for (const c of cards) {
       let row = this.rows.get(c)
@@ -2181,7 +2191,7 @@ class Panel {
       : null
     this.captureTools.hidden = !rect
     this.captureTools.toggleClass('mm-capture-spares', host.kind === 'Запчасти')
-    const selected = !range.empty && !host.inChapterTitle()
+    const selected = !!host.spareRange()
     this.spareTools.hidden = !rect || (host.kind === 'Запчасти' && !selected)
     for (const button of this.spareTools.querySelectorAll<HTMLButtonElement>('button')) button.disabled = !selected
     if (rect) {

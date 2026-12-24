@@ -1861,9 +1861,6 @@ var Margins = class extends import_obsidian.Plugin {
     this.panel?.prompt();
     this.cm?.contentDOM.focus({ preventScroll: true });
   }
-  inChapterTitle() {
-    return this.inTitle();
-  }
   inTitle() {
     const container = this.view?.containerEl;
     if (!container) return false;
@@ -2846,6 +2843,16 @@ var Margins = class extends import_obsidian.Plugin {
       this.navigating = false;
     }
   }
+  // Don't select nearest words across whitespace or punctuation: without an
+  // explicit range, the caret must be inside or touch exactly one word.
+  spareRange() {
+    const cm = this.cm;
+    if (!cm || this.inTitle()) return void 0;
+    const { from, to, head } = cm.state.selection.main;
+    if (from !== to) return { from, to };
+    const line = cm.state.doc.lineAt(head);
+    return wordRanges(line.text, head, line.from).find((r) => r.from <= head && head <= r.to);
+  }
   async spare(cut) {
     if (this.pending || this.savingSpare || !this.cm || !this.current()) return;
     if (this.inTitle()) return new import_obsidian.Notice("\u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
@@ -2860,8 +2867,9 @@ var Margins = class extends import_obsidian.Plugin {
     const cm = this.cm, doc = cm.state.doc, path = this.path;
     const { kind, panel } = this;
     const selection = cm.state.selection;
-    const { from, to } = selection.main;
-    if (from === to) return new import_obsidian.Notice("\u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
+    const range = this.spareRange();
+    if (!range) return new import_obsidian.Notice("\u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u043D\u0430 \u0441\u043B\u043E\u0432\u043E \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
+    const { from, to } = range;
     const p = place(path, doc.toString(), from, to);
     const raw = await this.app.vault.read(this.file(path)).catch(() => null);
     if (!this.current() || raw === null || this.cm !== cm || this.path !== path || !doc.eq(cm.state.doc) || !selection.eq(cm.state.selection))
@@ -3055,7 +3063,7 @@ var Panel = class {
           pressed = void 0;
           if (snapshot2 && (snapshot2.doc !== cm.state.doc || !snapshot2.selection.eq(cm.state.selection)))
             return;
-          if (host.panel === this && host.kind !== "\u0427\u0430\u0441\u0442\u044C" && !host.pending && !tools.hidden && !cm.state.selection.main.empty)
+          if (host.panel === this && host.kind !== "\u0427\u0430\u0441\u0442\u044C" && !host.pending && !tools.hidden && host.spareRange())
             void host.spare(cut);
         }
       );
@@ -3368,7 +3376,7 @@ var Panel = class {
     if (!cards.length && h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438")
       this.stage.createDiv({
         cls: "mm-empty",
-        text: h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? "\u041D\u0430\u0436\u043C\u0438 \xAB+\xBB, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u044D\u0442\u043E\u0439 \u0447\u0430\u0441\u0442\u0438." : "\u0423 \u0433\u043B\u0430\u0432\u044B \u043D\u0435\u0442 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0447\u0430\u0441\u0442\u0438." : "\u0412\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0432 \u0433\u043B\u0430\u0432\u0435 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\xBB \u0438\u043B\u0438 \xAB\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\xBB."
+        text: h.kind === "\u0427\u0430\u0441\u0442\u044C" ? this.folder ? "\u041D\u0430\u0436\u043C\u0438 \xAB+\xBB, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443 \u043A \u044D\u0442\u043E\u0439 \u0447\u0430\u0441\u0442\u0438." : "\u0423 \u0433\u043B\u0430\u0432\u044B \u043D\u0435\u0442 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430 \u0447\u0430\u0441\u0442\u0438." : "\u041F\u043E\u0441\u0442\u0430\u0432\u044C \u043A\u0443\u0440\u0441\u043E\u0440 \u043D\u0430 \u0441\u043B\u043E\u0432\u043E \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0438 \u043D\u0430\u0436\u043C\u0438 \xAB\u041F\u0435\u0440\u0435\u043D\u0435\u0441\u0442\u0438 \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\xBB \u0438\u043B\u0438 \xAB\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432 \u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\xBB."
       });
     for (const c of cards) {
       let row = this.rows.get(c);
@@ -3538,7 +3546,7 @@ var Panel = class {
     const rect = host.kind !== "\u0427\u0430\u0441\u0442\u044C" && !host.pending && host.current() ? cm.coordsAtPos(range.head, range.empty || range.head !== range.to ? 1 : -1) : null;
     this.captureTools.hidden = !rect;
     this.captureTools.toggleClass("mm-capture-spares", host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438");
-    const selected = !range.empty && !host.inChapterTitle();
+    const selected = !!host.spareRange();
     this.spareTools.hidden = !rect || host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" && !selected;
     for (const button of this.spareTools.querySelectorAll("button")) button.disabled = !selected;
     if (rect) {
