@@ -1693,7 +1693,7 @@ var redraw = import_state3.StateEffect.define();
 var cmOf = (v) => v.editor?.cm;
 var norm = (s) => s.replace(/\r\n?/g, "\n");
 function drawIcon(b, icon) {
-  if (icon === "relink" || icon === "extract") {
+  if (icon === "relink" || icon === "extract" || icon === "link-add") {
     const svg = b.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [name, value] of Object.entries({
       viewBox: "0 0 24 24",
@@ -1710,7 +1710,7 @@ function drawIcon(b, icon) {
     const path = b.ownerDocument.createElementNS(svg.namespaceURI, "path");
     path.setAttribute(
       "d",
-      icon === "extract" ? "M15 5V3H3v18h12v-2 M3 8h2m3 0h2m3 0h2 M3 16h2m3 0h2m3 0h2 M9 12h13m-4-4 4 4-4 4" : "M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3"
+      icon === "extract" ? "M15 5V3H3v18h12v-2 M3 8h2m3 0h2m3 0h2 M3 16h2m3 0h2m3 0h2 M9 12h13m-4-4 4 4-4 4" : icon === "link-add" ? "M9 10 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 5h8 M7 1v8" : "M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3"
     );
     svg.append(path);
     b.append(svg);
@@ -1724,7 +1724,7 @@ function action(parent2, label, icon, fn) {
   drawIcon(b, icon);
   b.onclick = (e) => {
     e.stopPropagation();
-    fn();
+    fn(e);
   };
   return b;
 }
@@ -1743,6 +1743,26 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "highlights", /* @__PURE__ */ new Map());
     __publicField(this, "navigating", false);
     __publicField(this, "pending");
+    __publicField(this, "bindingBadge");
+    __publicField(this, "bindingDocument");
+    __publicField(this, "bindingPosition");
+    __publicField(this, "bindingPointer", (e) => {
+      this.bindingPosition = { x: e.clientX, y: e.clientY };
+      this.positionBindingBadge();
+    });
+    __publicField(this, "bindingKey", (e) => {
+      if (e.key !== "Escape" || !this.pending) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.cancelBinding();
+    });
+    __publicField(this, "bindingTitle", (e) => {
+      const target2 = e.target;
+      if (!this.pending || !this.current() || !this.view?.containerEl.contains(target2)) return;
+      if (!target2.closest?.(".inline-title, .view-header-title")) return;
+      this.pending.candidate = titlePlace(this.path);
+      this.panel?.prompt();
+    });
     __publicField(this, "pointerStarted", false);
     __publicField(this, "pointerDown", () => {
       this.pointerStarted = true;
@@ -1792,6 +1812,57 @@ var Margins = class extends import_obsidian.Plugin {
     __publicField(this, "removing", /* @__PURE__ */ new Set());
     __publicField(this, "removals", Promise.resolve());
     __publicField(this, "savingSpare", false);
+  }
+  positionBindingBadge() {
+    const badge = this.bindingBadge, point = this.bindingPosition;
+    if (!badge || !point) return;
+    const win = badge.ownerDocument.defaultView;
+    badge.style.left = Math.max(0, Math.min(point.x + 14, (win?.innerWidth ?? 1e4) - 24)) + "px";
+    badge.style.top = Math.max(0, Math.min(point.y + 14, (win?.innerHeight ?? 1e4) - 24)) + "px";
+  }
+  removeBindingBadge() {
+    const doc = this.bindingDocument;
+    doc?.removeEventListener("pointermove", this.bindingPointer, true);
+    doc?.removeEventListener("keydown", this.bindingKey, true);
+    doc?.removeEventListener("pointerup", this.bindingTitle, true);
+    this.bindingBadge?.remove();
+    this.bindingBadge = void 0;
+    this.bindingDocument = void 0;
+  }
+  showBindingBadge(event) {
+    if (!this.pending) return;
+    const doc = this.view?.containerEl.ownerDocument ?? this.bindingDocument;
+    if (!doc) return;
+    if (event) this.bindingPosition = { x: event.clientX, y: event.clientY };
+    if (this.bindingDocument !== doc || !this.bindingBadge) {
+      this.removeBindingBadge();
+      this.bindingDocument = doc;
+      this.bindingBadge = doc.body.createDiv("mm-binding-cursor");
+      this.bindingBadge.setAttribute("aria-hidden", "true");
+      doc.addEventListener("pointermove", this.bindingPointer, true);
+      doc.addEventListener("keydown", this.bindingKey, true);
+      doc.addEventListener("pointerup", this.bindingTitle, true);
+    }
+    this.bindingBadge.empty();
+    drawIcon(this.bindingBadge, this.pending.old ? "relink" : "link-add");
+    this.positionBindingBadge();
+  }
+  cancelBinding() {
+    this.pending = void 0;
+    this.pointerStarted = false;
+    this.removeBindingBadge();
+    this.panel?.prompt();
+    this.panel?.layout();
+  }
+  searchBinding() {
+    if (!this.pending) return;
+    this.pending = { card: this.pending.card, old: this.pending.old };
+    this.pointerStarted = false;
+    this.panel?.prompt();
+    this.cm?.contentDOM.focus({ preventScroll: true });
+  }
+  inChapterTitle() {
+    return this.inTitle();
   }
   inTitle() {
     const container = this.view?.containerEl;
@@ -2014,7 +2085,8 @@ var Margins = class extends import_obsidian.Plugin {
         this.generation++;
         this.book.deleted(f.path);
         managed.delete(f.path);
-        if (this.pending && under(this.path, f.path)) this.pending = void 0;
+        if (this.pending && (!this.book.cards.includes(this.pending.card) || this.pending.card.archived || under(this.pending.card.path, f.path))) this.cancelBinding();
+        else if (this.pending?.candidate && under(this.pending.candidate.path, f.path)) this.searchBinding();
         if (this.selected?.archived) this.choose();
         this.syncSources(true);
         this.panel?.render();
@@ -2317,13 +2389,14 @@ var Margins = class extends import_obsidian.Plugin {
     const old = this.panel?.cm ?? this.cm;
     this.unwatch();
     this.highlights.clear();
-    this.pending = void 0;
+    if (this.pending) this.pending = { card: this.pending.card, old: this.pending.old };
     this.placesOpen = false;
     this.detachTitle();
     this.panel?.destroy();
     this.panel = void 0;
     this.book.flush();
     this.view = v;
+    this.showBindingBadge();
     v?.containerEl.addEventListener("focusin", this.trackFocus);
     this.path = path;
     this.preview = void 0;
@@ -2408,7 +2481,7 @@ var Margins = class extends import_obsidian.Plugin {
     clearTimeout(this.retryDoc);
     this.trusted.set(u.view, { file, doc: u.state.doc });
     if (this.pending) {
-      this.pending.candidate = void 0;
+      this.pending = { card: this.pending.card, old: this.pending.old };
       this.panel?.prompt();
     }
     const places = this.here().filter((p) => !p.title);
@@ -2561,7 +2634,6 @@ var Margins = class extends import_obsidian.Plugin {
     const restore = this.rememberViewport();
     this.panel.el.querySelector(".mm-card textarea:focus")?.blur();
     this.compact = value;
-    this.pending = void 0;
     this.placesOpen = false;
     this.book.schedule();
     this.panel.render();
@@ -2582,6 +2654,7 @@ var Margins = class extends import_obsidian.Plugin {
       return;
     }
     const cm = this.cm, restore = this.rememberViewport();
+    this.cancelBinding();
     this.shown = false;
     this.compact = false;
     this.panel?.el.querySelector(".mm-card textarea:focus")?.blur();
@@ -2596,7 +2669,6 @@ var Margins = class extends import_obsidian.Plugin {
   }
   choose(c, p) {
     if (this.selected !== c) this.placesOpen = false;
-    this.pending = void 0;
     this.selected = c;
     this.highlights.clear();
     this.origin = p ?? c?.places.filter((a) => a.path === this.path && !a.lost).sort(comparePlaces)[0];
@@ -2616,6 +2688,7 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   add(p = this.selection()) {
+    if (this.pending) return;
     this.registerPlace(p);
     this.book.flush();
     const c = this.book.add(p);
@@ -2642,19 +2715,21 @@ var Margins = class extends import_obsidian.Plugin {
     this.show();
     this.panel?.reveal(c);
   }
-  startMove(card, old) {
-    if (old && (old.path !== this.path || !card.places.includes(old))) return;
-    this.choose(card, this.panel?.primary(card));
-    this.pointerStarted = false;
+  startMove(card, old, event) {
+    if (card.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438" || card.folder || card.archived || card.problem || !this.book.cards.includes(card) || this.removing.has(card) || old && !card.places.includes(old)) return;
+    this.cancelBinding();
+    this.choose(card, old ?? this.panel?.primary(card));
     this.pending = { card, old };
+    this.showBindingBadge(event);
     this.panel?.prompt();
+    this.panel?.layout();
     this.panel?.reveal(card);
   }
   confirmMove() {
     const state = this.pending;
     if (!state?.candidate || !this.cm || !this.current()) return;
     const { card, old, candidate } = state;
-    if (candidate.path !== this.path || !this.book.cards.includes(card) || candidate.stamp !== stamp(this.cm.state.doc.toString()))
+    if (candidate.path !== this.path || !this.book.cards.includes(card) || card.archived || card.problem || this.removing.has(card) || !candidate.title && candidate.stamp !== stamp(this.cm.state.doc.toString()))
       return;
     if (old) {
       const index = card.places.indexOf(old);
@@ -2663,10 +2738,13 @@ var Margins = class extends import_obsidian.Plugin {
       card.places[index] = candidate;
     } else card.places.push(candidate);
     this.registerPlace(candidate);
+    if (old && old.path !== candidate.path) this.updateHome(card);
+    this.cancelBinding();
+    this.kind = card.kind;
     this.choose(card, candidate);
     void this.book.sync();
     this.syncSources(true);
-    this.panel?.render();
+    this.show();
     this.jump(card, candidate);
     this.panel?.reveal(card);
     requestAnimationFrame(() => {
@@ -2675,6 +2753,7 @@ var Margins = class extends import_obsidian.Plugin {
   }
   removeCard(c) {
     if (this.removing.has(c) || c.problem) return;
+    if (this.pending?.card === c) this.cancelBinding();
     const row = this.panel?.rows.get(c);
     const state = {
       selected: this.selected === c,
@@ -2736,6 +2815,7 @@ var Margins = class extends import_obsidian.Plugin {
     this.book.relocate([c]);
   }
   unlink(c, p) {
+    if (this.pending?.old === p) this.cancelBinding();
     c.places = c.places.filter((q) => q !== p);
     this.updateHome(c);
     this.choose(c);
@@ -2767,7 +2847,7 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   async spare(cut) {
-    if (this.savingSpare || !this.cm || !this.current()) return;
+    if (this.pending || this.savingSpare || !this.cm || !this.current()) return;
     if (this.inTitle()) return new import_obsidian.Notice("\u0412\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0440\u0443\u043A\u043E\u043F\u0438\u0441\u0438.");
     this.savingSpare = true;
     try {
@@ -2834,6 +2914,8 @@ var Margins = class extends import_obsidian.Plugin {
     }
   }
   onunload() {
+    this.pending = void 0;
+    this.removeBindingBadge();
     this.stopped = true;
     clearTimeout(this.retry);
     clearTimeout(this.retryDoc);
@@ -2864,6 +2946,7 @@ var Panel = class {
     __publicField(this, "list");
     __publicField(this, "stage");
     __publicField(this, "plus");
+    __publicField(this, "captureTools");
     __publicField(this, "spareTools");
     __publicField(this, "message");
     __publicField(this, "tabs", /* @__PURE__ */ new Map());
@@ -2938,14 +3021,20 @@ var Panel = class {
       }
     });
     let original;
-    this.plus = action(this.el, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "plus", () => {
+    this.captureTools = this.el.createDiv("mm-capture-tools");
+    this.plus = action(this.captureTools, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443", "plus", () => {
       const p = original;
       original = void 0;
       if (p && (p.path !== host.path || !p.title && p.stamp !== stamp(cm.state.doc.toString())))
         return;
-      if (host.current() && host.panel === this) host.add(p);
+      if (host.current() && host.panel === this && !host.pending && host.kind !== "\u0427\u0430\u0441\u0442\u044C") host.add(p);
     });
     this.plus.addClass("mm-floating");
+    this.plus.removeAttribute("title");
+    this.plus.removeAttribute("aria-label");
+    const label = this.plus.createSpan({ cls: "mm-sr-only", text: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0443" });
+    label.id = "mm-add-" + crypto.randomUUID();
+    this.plus.setAttribute("aria-labelledby", label.id);
     this.plus.onpointercancel = () => {
       original = void 0;
     };
@@ -2953,7 +3042,7 @@ var Panel = class {
       original = host.selection();
       e.preventDefault();
     };
-    const tools = this.spareTools = this.el.createDiv("mm-spare-tools");
+    const tools = this.spareTools = this.captureTools.createDiv("mm-spare-tools");
     tools.hidden = true;
     for (const cut of [true, false]) {
       let pressed;
@@ -2966,7 +3055,7 @@ var Panel = class {
           pressed = void 0;
           if (snapshot2 && (snapshot2.doc !== cm.state.doc || !snapshot2.selection.eq(cm.state.selection)))
             return;
-          if (host.panel === this && host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" && !tools.hidden && !cm.state.selection.main.empty)
+          if (host.panel === this && host.kind !== "\u0427\u0430\u0441\u0442\u044C" && !host.pending && !tools.hidden && !cm.state.selection.main.empty)
             void host.spare(cut);
         }
       );
@@ -3090,21 +3179,30 @@ var Panel = class {
     this.message.empty();
     this.message.hidden = !state;
     if (!state) return;
-    const label = state.old ? shortQuote(state.old) : "\u0431\u0435\u0437 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0438";
-    const position = state.old ? state.card.places.filter((p) => p.path === h.path).sort(comparePlaces).indexOf(state.old) + 1 : 0;
+    const origin = state.old ?? state.card.places[0];
+    const label = origin ? shortQuote(origin) : stem(state.card.path);
+    const position = state.old ? [...state.card.places].sort(comparePlaces).indexOf(state.old) + 1 : 0;
     this.message.createDiv({
-      text: "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C " + (position ? "\u2116 " + position + " " : "") + "\xAB" + label + "\xBB"
+      text: (state.old ? "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C " + (position ? "\u2116 " + position + " " : "") : "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443 \u043A ") + "\xAB" + label + "\xBB"
     });
     this.message.createDiv({
-      text: state.candidate ? "\u041D\u043E\u0432\u043E\u0435 \u043C\u0435\u0441\u0442\u043E \u2014 " + shortQuote(state.candidate) : "\u0429\u0451\u043B\u043A\u043D\u0438 \u0432 \u0442\u0435\u043A\u0441\u0442\u0435 \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442."
+      text: state.candidate ? "\u041D\u043E\u0432\u043E\u0435 \u043C\u0435\u0441\u0442\u043E: " + stem(state.candidate.path) + " \xB7 " + shortQuote(state.candidate) : "\u0429\u0451\u043B\u043A\u043D\u0438 \u0432 \u0442\u0435\u043A\u0441\u0442\u0435 \u0438\u043B\u0438 \u0432\u044B\u0434\u0435\u043B\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442."
     });
     const confirm = this.message.createEl("button", { text: "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C" });
     confirm.disabled = !state.candidate;
-    confirm.onclick = () => h.confirmMove();
-    this.message.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0430" }).onclick = () => {
-      h.pending = void 0;
-      this.prompt();
-      this.reveal(state.card);
+    confirm.onmousedown = (e) => e.preventDefault();
+    confirm.onclick = () => {
+      if (h.pending === state) h.confirmMove();
+    };
+    const next = this.message.createEl("button", { text: "\u0418\u0441\u043A\u0430\u0442\u044C \u0434\u0430\u043B\u044C\u0448\u0435" });
+    next.onmousedown = (e) => e.preventDefault();
+    next.onclick = () => {
+      if (h.pending === state) h.searchBinding();
+    };
+    const cancel = this.message.createEl("button", { text: "\u041E\u0442\u043C\u0435\u043D\u0430" });
+    cancel.onmousedown = (e) => e.preventDefault();
+    cancel.onclick = () => {
+      if (h.pending === state) h.cancelBinding();
     };
   }
   configureLocation() {
@@ -3250,8 +3348,10 @@ var Panel = class {
     this.controls.toggleClass("mm-static-list", separate);
     this.list.toggleClass("mm-part", !!this.folder);
     this.el.toggleClass("mm-chapter", h.kind !== "\u0427\u0430\u0441\u0442\u044C");
-    if (h.kind !== "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438") this.spareTools.hidden = true;
-    this.plus.hidden = h.kind !== "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438";
+    this.captureTools.hidden = h.kind === "\u0427\u0430\u0441\u0442\u044C" || !!h.pending;
+    this.captureTools.toggleClass("mm-capture-spares", h.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438");
+    this.spareTools.hidden = true;
+    this.plus.hidden = false;
     this.partPlus.hidden = !this.folder;
     for (const [k, b] of this.tabs) {
       const label = tabsLabels[k] + " (" + groups[k].length + ")";
@@ -3325,9 +3425,8 @@ var Panel = class {
       const tools = item.createDiv("mm-tools");
       if (!local) {
         action(tools, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0432 \u0440\u0435\u0434\u0430\u043A\u0442\u043E\u0440\u0435", "arrow-up-right", () => void h.openSource(c, p));
-      } else if (!p.lost) {
-        action(tools, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", () => h.startMove(c, p));
       }
+      action(tools, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", (e) => h.startMove(c, p, e));
       action(tools, "\u0423\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u0443 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443", "unlink", () => h.unlink(c, p));
     }
   }
@@ -3434,21 +3533,17 @@ var Panel = class {
       this.setHeight(height);
       return;
     }
-    if (this.host.kind === "\u041F\u043E\u0434\u043A\u043B\u0435\u0439\u043A\u0438") {
-      const pos = cm.state.selection.main.head;
-      const rect = cm.coordsAtPos(pos);
-      this.plus.hidden = !rect;
-      if (rect) this.plus.style.top = (rect.top + rect.bottom) / 2 - top + "px";
-    }
-    if (this.host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438") {
-      const range = cm.state.selection.main;
-      const rect = range.empty || !this.host.current() ? null : cm.coordsAtPos(range.head, range.head === range.to ? -1 : 1);
-      this.spareTools.hidden = !rect;
-      if (rect) {
-        const half = this.spareTools.offsetHeight / 2;
-        const y = (rect.top + rect.bottom) / 2 - top;
-        this.spareTools.style.top = Math.max(this.controls.firstElementChild.offsetHeight + half + 4, y) + "px";
-      }
+    const host = this.host;
+    const range = cm.state.selection.main;
+    const rect = host.kind !== "\u0427\u0430\u0441\u0442\u044C" && !host.pending && host.current() ? cm.coordsAtPos(range.head, range.empty || range.head !== range.to ? 1 : -1) : null;
+    this.captureTools.hidden = !rect;
+    this.captureTools.toggleClass("mm-capture-spares", host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438");
+    const selected = !range.empty && !host.inChapterTitle();
+    this.spareTools.hidden = !rect || host.kind === "\u0417\u0430\u043F\u0447\u0430\u0441\u0442\u0438" && !selected;
+    for (const button of this.spareTools.querySelectorAll("button")) button.disabled = !selected;
+    if (rect) {
+      const y = (rect.top + rect.bottom) / 2 - top;
+      this.captureTools.style.top = y + "px";
     }
     if (this.list.parentElement === this.controls) {
       this.setHeight(height);
@@ -3469,9 +3564,9 @@ var Panel = class {
           y = inline?.getClientRects().length ? inline.getBoundingClientRect().top - top : inset;
         } else {
           line = cm.state.doc.lineAt(at).number;
-          const rect = cm.coordsAtPos(at);
+          const rect2 = cm.coordsAtPos(at);
           const blockTop = base + cm.lineBlockAt(at).top;
-          if (rect) row.lineOffset = rect.top - top - blockTop;
+          if (rect2) row.lineOffset = rect2.top - top - blockTop;
           y = blockTop + row.lineOffset;
         }
       }
@@ -3589,12 +3684,19 @@ var Row = class {
           panel.related();
         });
         this.count = this.other.createSpan("mm-count");
+        const addLink = action(
+          head,
+          "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443",
+          "link-add",
+          (e) => h.startMove(c, void 0, e)
+        );
         this.rebind = action(
           head,
           "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C",
           "relink",
-          () => h.startMove(c, panel.primary(c))
+          (e) => h.startMove(c, panel.primary(c), e)
         );
+        addLink.onmousedown = this.rebind.onmousedown = (e) => e.preventDefault();
       }
     }
     this.expand.addClass("mm-expand");
@@ -3729,7 +3831,7 @@ var Row = class {
       this.other.disabled = c.places.length < 2;
       this.count.setText(String(c.places.length));
     }
-    if (this.rebind) this.rebind.hidden = !!p?.lost || c.places.length > 1;
+    if (this.rebind) this.rebind.hidden = !p;
   }
   render() {
     const { c, panel } = this, h = panel.host;
@@ -3741,7 +3843,7 @@ var Row = class {
       const box = this.warning.createDiv();
       const reason = p.removed ? "\u0424\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0443\u0434\u0430\u043B\u0451\u043D, \u0441\u0432\u044F\u0437\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430" : "\u041D\u0443\u0436\u043D\u0430 \u043F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430";
       box.createDiv({ text: reason + " \xB7 " + (i + 1) + " \xB7 \xAB" + shortQuote(p) + "\xBB" });
-      action(box, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", () => h.startMove(c, p));
+      action(box, "\u041F\u0435\u0440\u0435\u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C", "relink", (e) => h.startMove(c, p, e));
     }
     if (c.problem) {
       this.warning.createDiv({ text: c.problem });

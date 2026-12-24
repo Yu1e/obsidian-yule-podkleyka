@@ -407,26 +407,65 @@ input.mm-name {
 .mm-panel.mm-chapter {
   padding-left: var(--mm-gutter);
 }
-body .mm-panel > button.clickable-icon.mm-floating {
+/* The leftmost plus never moves when the two spare actions appear. */
+.mm-panel > .mm-capture-tools {
   position: absolute;
-  left: 4px;
-  /* Keep the hit area centered even if a theme animates buttons on hover. */
-  transform: translateY(-50%) !important;
+  left: 3px;
+  transform: translateY(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--mm-panel) !important;
+  border-radius: 4px;
+}
+body .mm-panel .mm-capture-tools > button.clickable-icon.mm-floating,
+body .mm-panel .mm-capture-tools .mm-spare-tools > button.clickable-icon {
+  /* Themes may animate clickable-icon buttons. Only animate their SVG. */
+  position: static;
+  transform: none !important;
   translate: none !important;
   rotate: none !important;
   scale: none !important;
   transition-property: color, background-color, box-shadow !important;
-  z-index: 6;
   background: var(--mm-panel) !important;
   padding: 2px;
+  flex: none;
 }
-body .mm-panel > button.clickable-icon.mm-floating > svg {
+body .mm-panel .mm-capture-tools button > svg {
   pointer-events: none;
   transition: transform 120ms ease;
 }
-body .mm-panel > button.clickable-icon.mm-floating:hover > svg {
+body .mm-panel .mm-capture-tools button:hover > svg {
   transform: translateY(2px);
 }
+.mm-panel .mm-capture-tools:not(.mm-capture-spares):not(:hover):not(:focus-within) .mm-spare-tools {
+  display: none;
+}
+.mm-panel .mm-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Cursor-independent overlay, never receives a click or changes focus. */
+.mm-binding-cursor {
+  position: fixed;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--interactive-accent, #7141bf);
+  background: var(--background-primary, white);
+  box-shadow: 0 0 0 1px currentColor;
+  pointer-events: none !important;
+}
+.mm-binding-cursor * { pointer-events: none !important; }
 .mm-panel .mm-part-plus {
   align-self: flex-start;
   margin: 4px 8px;
@@ -462,19 +501,14 @@ body .view-content .mm-panel .mm-card:is(.is-active, .mm-hit) {
   flex-shrink: 0;
 }
 
-/* The selection tools travel with the text, including an empty spares list. */
+/* One group in both chapter tabs, only the plus when no text is selected. */
 .mm-panel .mm-spare-tools {
-  position: absolute;
-  left: 3px;
-  transform: translateY(-50%);
-  z-index: 3;
   display: flex;
-  flex-direction: column;
-  background: var(--mm-panel) !important;
+  align-items: center;
+  gap: 2px;
 }
-.mm-panel .mm-spare-tools button {
-  padding: 3px;
-}
+.mm-panel .mm-capture-tools[hidden],
+.mm-panel .mm-spare-tools[hidden] { display: none !important; }
 .mm-panel .mm-card {
   font-size: var(--mm-control-size);
   container-type: inline-size;
@@ -558,7 +592,7 @@ body .mm-panel .mm-card.mm-hit .mm-title {
 .mm-panel.mm-compact {
   padding-left: 0;
 }
-.mm-panel.mm-compact > :is(.mm-controls, .mm-list, .mm-handle, .mm-floating, .mm-spare-tools) {
+.mm-panel.mm-compact > :is(.mm-controls, .mm-list, .mm-handle, .mm-capture-tools) {
   display: none !important;
 }
 .mm-panel .mm-rail {

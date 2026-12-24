@@ -63,7 +63,7 @@ const redraw = StateEffect.define<null>()
 const cmOf = (v: MarkdownView) => (v.editor as unknown as { cm: EditorView })?.cm
 const norm = (s: string) => s.replace(/\r\n?/g, '\n')
 function drawIcon(b: HTMLElement, icon: string) {
-  if (icon === 'relink' || icon === 'extract') {
+  if (icon === 'relink' || icon === 'extract' || icon === 'link-add') {
     const svg = b.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg')
     for (const [name, value] of Object.entries({
       viewBox: '0 0 24 24',
@@ -82,13 +82,15 @@ function drawIcon(b: HTMLElement, icon: string) {
       'd',
       icon === 'extract'
         ? 'M15 5V3H3v18h12v-2 M3 8h2m3 0h2m3 0h2 M3 16h2m3 0h2m3 0h2 M9 12h13m-4-4 4 4-4 4'
-        : 'M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3',
+        : icon === 'link-add'
+          ? 'M9 10 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 5h8 M7 1v8'
+          : 'M8 11 5 14a4 4 0 0 0 5.7 5.7l3-3 M11 13l5-5 M14 6l1-1a4 4 0 0 1 5.7 5.7L18 13 M3 9a7 7 0 0 1 8-7 M8 1l3 1-1 3',
     )
     svg.append(path)
     b.append(svg)
   } else setIcon(b, icon)
 }
-function action(parent: HTMLElement, label: string, icon: string, fn: () => void) {
+function action(parent: HTMLElement, label: string, icon: string, fn: (e: MouseEvent) => void) {
   const b = parent.createEl('button', {
     cls: 'clickable-icon',
     attr: { 'aria-label': label, title: label },
@@ -96,7 +98,7 @@ function action(parent: HTMLElement, label: string, icon: string, fn: () => void
   drawIcon(b, icon)
   b.onclick = (e) => {
     e.stopPropagation()
-    fn()
+    fn(e)
   }
   return b
 }
@@ -113,6 +115,75 @@ export default class Margins extends Plugin {
   highlights = new Map<Card, Place>()
   private navigating = false
   pending?: { card: Card; old?: Place; candidate?: Place }
+  private bindingBadge?: HTMLElement
+  private bindingDocument?: Document
+  private bindingPosition?: { x: number; y: number }
+  private bindingPointer = (e: PointerEvent) => {
+    this.bindingPosition = { x: e.clientX, y: e.clientY }
+    this.positionBindingBadge()
+  }
+  private bindingKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || !this.pending) return
+    e.preventDefault()
+    e.stopPropagation()
+    this.cancelBinding()
+  }
+  private bindingTitle = (e: PointerEvent) => {
+    const target = e.target as HTMLElement
+    if (!this.pending || !this.current() || !this.view?.containerEl.contains(target)) return
+    if (!target.closest?.('.inline-title, .view-header-title')) return
+    this.pending.candidate = titlePlace(this.path)
+    this.panel?.prompt()
+  }
+  private positionBindingBadge() {
+    const badge = this.bindingBadge, point = this.bindingPosition
+    if (!badge || !point) return
+    const win = badge.ownerDocument.defaultView
+    badge.style.left = Math.max(0, Math.min(point.x + 14, (win?.innerWidth ?? 10000) - 24)) + 'px'
+    badge.style.top = Math.max(0, Math.min(point.y + 14, (win?.innerHeight ?? 10000) - 24)) + 'px'
+  }
+  private removeBindingBadge() {
+    const doc = this.bindingDocument
+    doc?.removeEventListener('pointermove', this.bindingPointer, true)
+    doc?.removeEventListener('keydown', this.bindingKey, true)
+    doc?.removeEventListener('pointerup', this.bindingTitle, true)
+    this.bindingBadge?.remove()
+    this.bindingBadge = undefined
+    this.bindingDocument = undefined
+  }
+  private showBindingBadge(event?: MouseEvent) {
+    if (!this.pending) return
+    const doc = this.view?.containerEl.ownerDocument ?? this.bindingDocument
+    if (!doc) return
+    if (event) this.bindingPosition = { x: event.clientX, y: event.clientY }
+    if (this.bindingDocument !== doc || !this.bindingBadge) {
+      this.removeBindingBadge()
+      this.bindingDocument = doc
+      this.bindingBadge = doc.body.createDiv('mm-binding-cursor')
+      this.bindingBadge.setAttribute('aria-hidden', 'true')
+      doc.addEventListener('pointermove', this.bindingPointer, true)
+      doc.addEventListener('keydown', this.bindingKey, true)
+      doc.addEventListener('pointerup', this.bindingTitle, true)
+    }
+    this.bindingBadge.empty()
+    drawIcon(this.bindingBadge, this.pending.old ? 'relink' : 'link-add')
+    this.positionBindingBadge()
+  }
+  cancelBinding() {
+    this.pending = undefined
+    this.pointerStarted = false
+    this.removeBindingBadge()
+    this.panel?.prompt()
+    this.panel?.layout()
+  }
+  searchBinding() {
+    if (!this.pending) return
+    // A new identity invalidates delayed pointerup from the previous choice.
+    this.pending = { card: this.pending.card, old: this.pending.old }
+    this.pointerStarted = false
+    this.panel?.prompt()
+    this.cm?.contentDOM.focus({ preventScroll: true })
+  }
   private pointerStarted = false
   private pointerDown = () => {
     this.pointerStarted = true
@@ -140,6 +211,7 @@ export default class Margins extends Plugin {
       this.panel?.foldOutside(-1)
     } else if (target.closest('.cm-content')) this.titleFocus = undefined
   }
+  inChapterTitle() { return this.inTitle() }
   private inTitle() {
     const container = this.view?.containerEl
     if (!container) return false
@@ -405,7 +477,8 @@ export default class Margins extends Plugin {
         this.generation++
         this.book.deleted(f.path)
         managed.delete(f.path)
-        if (this.pending && under(this.path, f.path)) this.pending = undefined
+        if (this.pending && (!this.book.cards.includes(this.pending.card) || this.pending.card.archived || under(this.pending.card.path, f.path))) this.cancelBinding()
+        else if (this.pending?.candidate && under(this.pending.candidate.path, f.path)) this.searchBinding()
         if (this.selected?.archived) this.choose()
         this.syncSources(true)
         this.panel?.render()
@@ -794,13 +867,14 @@ export default class Margins extends Plugin {
     const old = this.panel?.cm ?? this.cm
     this.unwatch()
     this.highlights.clear()
-    this.pending = undefined
+    if (this.pending) this.pending = { card: this.pending.card, old: this.pending.old }
     this.placesOpen = false
     this.detachTitle()
     this.panel?.destroy()
     this.panel = undefined
     this.book.flush()
     this.view = v
+    this.showBindingBadge()
     v?.containerEl.addEventListener('focusin', this.trackFocus)
     this.path = path
     this.preview = undefined
@@ -921,7 +995,7 @@ export default class Margins extends Plugin {
     clearTimeout(this.retryDoc)
     this.trusted.set(u.view, { file, doc: u.state.doc })
     if (this.pending) {
-      this.pending.candidate = undefined
+      this.pending = { card: this.pending.card, old: this.pending.old }
       this.panel?.prompt()
     }
     const places = this.here().filter((p) => !p.title)
@@ -1103,7 +1177,6 @@ export default class Margins extends Plugin {
     const restore = this.rememberViewport()
     this.panel.el.querySelector<HTMLTextAreaElement>('.mm-card textarea:focus')?.blur()
     this.compact = value
-    this.pending = undefined
     this.placesOpen = false
     this.book.schedule()
     this.panel.render()
@@ -1127,6 +1200,7 @@ export default class Margins extends Plugin {
     }
     const cm = this.cm!,
       restore = this.rememberViewport()
+    this.cancelBinding()
     this.shown = false
     this.compact = false
     this.panel?.el.querySelector<HTMLTextAreaElement>('.mm-card textarea:focus')?.blur()
@@ -1141,7 +1215,6 @@ export default class Margins extends Plugin {
   }
   choose(c?: Card, p?: Place) {
     if (this.selected !== c) this.placesOpen = false
-    this.pending = undefined
     this.selected = c
     this.highlights.clear()
     this.origin =
@@ -1162,6 +1235,7 @@ export default class Margins extends Plugin {
     }
   }
   add(p = this.selection()) {
+    if (this.pending) return
     this.registerPlace(p)
     this.book.flush()
     const c = this.book.add(p)
@@ -1188,12 +1262,16 @@ export default class Margins extends Plugin {
     this.show()
     this.panel?.reveal(c)
   }
-  startMove(card: Card, old?: Place) {
-    if (old && (old.path !== this.path || !card.places.includes(old))) return
-    this.choose(card, this.panel?.primary(card))
-    this.pointerStarted = false
+  startMove(card: Card, old?: Place, event?: MouseEvent) {
+    if (card.kind !== 'Подклейки' || card.folder || card.archived || card.problem ||
+      !this.book.cards.includes(card) || this.removing.has(card) ||
+      (old && !card.places.includes(old))) return
+    this.cancelBinding()
+    this.choose(card, old ?? this.panel?.primary(card))
     this.pending = { card, old }
+    this.showBindingBadge(event)
     this.panel?.prompt()
+    this.panel?.layout()
     this.panel?.reveal(card)
   }
   confirmMove() {
@@ -1202,8 +1280,8 @@ export default class Margins extends Plugin {
     const { card, old, candidate } = state
     if (
       candidate.path !== this.path ||
-      !this.book.cards.includes(card) ||
-      candidate.stamp !== stamp(this.cm.state.doc.toString())
+      !this.book.cards.includes(card) || card.archived || card.problem || this.removing.has(card) ||
+      (!candidate.title && candidate.stamp !== stamp(this.cm.state.doc.toString()))
     )
       return
     if (old) {
@@ -1213,10 +1291,13 @@ export default class Margins extends Plugin {
       card.places[index] = candidate
     } else card.places.push(candidate)
     this.registerPlace(candidate)
+    if (old && old.path !== candidate.path) this.updateHome(card)
+    this.cancelBinding()
+    this.kind = card.kind
     this.choose(card, candidate)
     void this.book.sync()
     this.syncSources(true)
-    this.panel?.render()
+    this.show()
     this.jump(card, candidate)
     this.panel?.reveal(card)
     requestAnimationFrame(() => {
@@ -1227,6 +1308,7 @@ export default class Margins extends Plugin {
   private removals = Promise.resolve()
   removeCard(c: Card) {
     if (this.removing.has(c) || c.problem) return
+    if (this.pending?.card === c) this.cancelBinding()
     const row = this.panel?.rows.get(c)
     const state = {
       selected: this.selected === c,
@@ -1289,6 +1371,7 @@ export default class Margins extends Plugin {
     this.book.relocate([c])
   }
   unlink(c: Card, p: Place) {
+    if (this.pending?.old === p) this.cancelBinding()
     c.places = c.places.filter((q) => q !== p)
     this.updateHome(c)
     this.choose(c)
@@ -1327,7 +1410,7 @@ export default class Margins extends Plugin {
   }
   private savingSpare = false
   async spare(cut: boolean) {
-    if (this.savingSpare || !this.cm || !this.current()) return
+    if (this.pending || this.savingSpare || !this.cm || !this.current()) return
     if (this.inTitle()) return new Notice('Выдели фрагмент рукописи.')
     this.savingSpare = true
     try {
@@ -1419,6 +1502,8 @@ export default class Margins extends Plugin {
     }
   }
   onunload() {
+    this.pending = undefined
+    this.removeBindingBadge()
     this.stopped = true
     clearTimeout(this.retry)
     clearTimeout(this.retryDoc)
@@ -1449,6 +1534,7 @@ class Panel {
   list: HTMLElement
   stage: HTMLElement
   plus: HTMLButtonElement
+  captureTools: HTMLElement
   spareTools: HTMLElement
   message: HTMLElement
   get folder() {
@@ -1541,14 +1627,22 @@ class Panel {
       }
     })
     let original: Place | undefined
-    this.plus = action(this.el, 'Добавить подклейку', 'plus', () => {
+    this.captureTools = this.el.createDiv('mm-capture-tools')
+    this.plus = action(this.captureTools, 'Добавить подклейку', 'plus', () => {
       const p = original
       original = undefined
       if (p && (p.path !== host.path || (!p.title && p.stamp !== stamp(cm.state.doc.toString()))))
         return
-      if (host.current() && host.panel === this) host.add(p)
+      if (host.current() && host.panel === this && !host.pending && host.kind !== 'Часть') host.add(p)
     })
     this.plus.addClass('mm-floating')
+    // Obsidian shows its own tooltip for aria-label alongside the browser
+    // tooltip for title. Retain the accessible name without either trigger.
+    this.plus.removeAttribute('title')
+    this.plus.removeAttribute('aria-label')
+    const label = this.plus.createSpan({ cls: 'mm-sr-only', text: 'Добавить подклейку' })
+    label.id = 'mm-add-' + crypto.randomUUID()
+    this.plus.setAttribute('aria-labelledby', label.id)
     this.plus.onpointercancel = () => {
       original = undefined
     }
@@ -1556,7 +1650,7 @@ class Panel {
       original = host.selection()
       e.preventDefault()
     }
-    const tools = (this.spareTools = this.el.createDiv('mm-spare-tools'))
+    const tools = (this.spareTools = this.captureTools.createDiv('mm-spare-tools'))
     tools.hidden = true
     for (const cut of [true, false]) {
       let pressed: EditorView['state'] | undefined
@@ -1574,7 +1668,7 @@ class Panel {
             return
           if (
             host.panel === this &&
-            host.kind === 'Запчасти' &&
+            host.kind !== 'Часть' && !host.pending &&
             !tools.hidden &&
             !cm.state.selection.main.empty
           )
@@ -1705,29 +1799,29 @@ class Panel {
     this.message.empty()
     this.message.hidden = !state
     if (!state) return
-    const label = state.old ? shortQuote(state.old) : 'без привязки'
+    const origin = state.old ?? state.card.places[0]
+    const label = origin ? shortQuote(origin) : stem(state.card.path)
     const position = state.old
-      ? state.card.places
-          .filter((p) => p.path === h.path)
-          .sort(comparePlaces)
-          .indexOf(state.old) + 1
+      ? [...state.card.places].sort(comparePlaces).indexOf(state.old) + 1
       : 0
     this.message.createDiv({
-      text: 'Перепривязать ' + (position ? '№ ' + position + ' ' : '') + '«' + label + '»',
+      text: (state.old ? 'Перепривязать ' + (position ? '№ ' + position + ' ' : '') : 'Добавить привязку к ') + '«' + label + '»',
     })
     this.message.createDiv({
       text: state.candidate
-        ? 'Новое место — ' + shortQuote(state.candidate)
+        ? 'Новое место: ' + stem(state.candidate.path) + ' · ' + shortQuote(state.candidate)
         : 'Щёлкни в тексте или выдели фрагмент.',
     })
     const confirm = this.message.createEl('button', { text: 'Подтвердить' })
     confirm.disabled = !state.candidate
-    confirm.onclick = () => h.confirmMove()
-    this.message.createEl('button', { text: 'Отмена' }).onclick = () => {
-      h.pending = undefined
-      this.prompt()
-      this.reveal(state.card)
-    }
+    confirm.onmousedown = (e) => e.preventDefault()
+    confirm.onclick = () => { if (h.pending === state) h.confirmMove() }
+    const next = this.message.createEl('button', { text: 'Искать дальше' })
+    next.onmousedown = (e) => e.preventDefault()
+    next.onclick = () => { if (h.pending === state) h.searchBinding() }
+    const cancel = this.message.createEl('button', { text: 'Отмена' })
+    cancel.onmousedown = (e) => e.preventDefault()
+    cancel.onclick = () => { if (h.pending === state) h.cancelBinding() }
   }
   configureLocation() {
     const h = this.host, chapter = h.path, vault = h.app.vault
@@ -1885,8 +1979,10 @@ class Panel {
     this.controls.toggleClass('mm-static-list', separate)
     this.list.toggleClass('mm-part', !!this.folder)
     this.el.toggleClass('mm-chapter', h.kind !== 'Часть')
-    if (h.kind !== 'Запчасти') this.spareTools.hidden = true
-    this.plus.hidden = h.kind !== 'Подклейки'
+    this.captureTools.hidden = h.kind === 'Часть' || !!h.pending
+    this.captureTools.toggleClass('mm-capture-spares', h.kind === 'Запчасти')
+    this.spareTools.hidden = true
+    this.plus.hidden = false
     this.partPlus.hidden = !this.folder
     for (const [k, b] of this.tabs) {
       const label = tabsLabels[k] + ' (' + groups[k].length + ')'
@@ -1963,9 +2059,8 @@ class Panel {
       const tools = item.createDiv('mm-tools')
       if (!local) {
         action(tools, 'Открыть в редакторе', 'arrow-up-right', () => void h.openSource(c, p))
-      } else if (!p.lost) {
-        action(tools, 'Перепривязать', 'relink', () => h.startMove(c, p))
       }
+      action(tools, 'Перепривязать', 'relink', (e) => h.startMove(c, p, e))
       action(tools, 'Убрать эту привязку', 'unlink', () => h.unlink(c, p))
     }
   }
@@ -2079,26 +2174,19 @@ class Panel {
       this.setHeight(height)
       return
     }
-    if (this.host.kind === 'Подклейки') {
-      const pos = cm.state.selection.main.head
-      const rect = cm.coordsAtPos(pos)
-      this.plus.hidden = !rect
-      if (rect) this.plus.style.top = (rect.top + rect.bottom) / 2 - top + 'px'
-    }
-    if (this.host.kind === 'Запчасти') {
-      const range = cm.state.selection.main
-      const rect =
-        range.empty || !this.host.current()
-          ? null
-          : cm.coordsAtPos(range.head, range.head === range.to ? -1 : 1)
-      this.spareTools.hidden = !rect
-      if (rect) {
-        const half = this.spareTools.offsetHeight / 2
-        const y = (rect.top + rect.bottom) / 2 - top
-        this.spareTools.style.top =
-          Math.max((this.controls.firstElementChild as HTMLElement).offsetHeight + half + 4, y) +
-          'px'
-      }
+    const host = this.host
+    const range = cm.state.selection.main
+    const rect = host.kind !== 'Часть' && !host.pending && host.current()
+      ? cm.coordsAtPos(range.head, range.empty || range.head !== range.to ? 1 : -1)
+      : null
+    this.captureTools.hidden = !rect
+    this.captureTools.toggleClass('mm-capture-spares', host.kind === 'Запчасти')
+    const selected = !range.empty && !host.inChapterTitle()
+    this.spareTools.hidden = !rect || (host.kind === 'Запчасти' && !selected)
+    for (const button of this.spareTools.querySelectorAll<HTMLButtonElement>('button')) button.disabled = !selected
+    if (rect) {
+      const y = (rect.top + rect.bottom) / 2 - top
+      this.captureTools.style.top = y + 'px'
     }
     if (this.list.parentElement === this.controls) {
       this.setHeight(height)
@@ -2248,9 +2336,13 @@ class Row {
           panel.related()
         })
         this.count = this.other.createSpan('mm-count')
-        this.rebind = action(head, 'Перепривязать', 'relink', () =>
-          h.startMove(c, panel.primary(c)),
+        const addLink = action(head, 'Добавить привязку', 'link-add', (e) =>
+          h.startMove(c, undefined, e),
         )
+        this.rebind = action(head, 'Перепривязать', 'relink', (e) =>
+          h.startMove(c, panel.primary(c), e),
+        )
+        addLink.onmousedown = this.rebind.onmousedown = (e) => e.preventDefault()
       }
     }
     this.expand.addClass('mm-expand')
@@ -2409,7 +2501,7 @@ class Row {
       this.other.disabled = c.places.length < 2
       this.count.setText(String(c.places.length))
     }
-    if (this.rebind) this.rebind.hidden = !!p?.lost || c.places.length > 1
+    if (this.rebind) this.rebind.hidden = !p
   }
   render() {
     const { c, panel } = this,
@@ -2422,7 +2514,7 @@ class Row {
       const box = this.warning.createDiv()
       const reason = p.removed ? 'Фрагмент удалён, связь сохранена' : 'Нужна перепривязка'
       box.createDiv({ text: reason + ' · ' + (i + 1) + ' · «' + shortQuote(p) + '»' })
-      action(box, 'Перепривязать', 'relink', () => h.startMove(c, p))
+      action(box, 'Перепривязать', 'relink', (e) => h.startMove(c, p, e))
     }
     if (c.problem) {
       this.warning.createDiv({ text: c.problem })
