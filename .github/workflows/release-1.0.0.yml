@@ -1,0 +1,65 @@
+name: Publish yule-podkleyka 1.0.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-1.0.0.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '9657e3c8d21117e7e7739a48c49c382b1e2a972d'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9657e3c8d21117e7e7739a48c49c382b1e2a972d
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9657e3c8d21117e7e7739a48c49c382b1e2a972d
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          66da4fd2a1ffe48e7265d53af23b20310ac8750154952617d1a60d64c6540a22  main.js
+          426f7eecdd1763118061dc2e32c9e19172553e0581828539336aff968dad7689  manifest.json
+          ec571cc11e5ed55a60c642d4430017087594ac087f4d722fcde894239600bec1  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-1.0.0.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-1.0.0.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-1.0.0.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          **Первая основная версия.** Подклейки, запчасти, несколько привязок, панель и журнал восстановления.
+
+          - Запчасть можно создать без выделения: курсор внутри слова или непосредственно у его начала или конца. Пробелы и прилегающая пунктуация остаются в рукописи.
+          - При явном выделении используется ровно выделенный диапазон. Слово через пробел или пунктуацию не захватывается.
+          - Копирование и перенос доступны из обеих вкладок; при переносе копия проверяется до вырезания. Изменение курсора или текста во время операции блокирует вырезание.
+          - 109 автоматических тестов. Реальная проверка именно этой версии в Obsidian на Windows пока не выполнена.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 1.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 1.0.0 main.js manifest.json styles.css yule-podkleyka-1.0.0.zip \
+            --target 9657e3c8d21117e7e7739a48c49c382b1e2a972d --title 'yule-podkleyka 1.0.0' --notes-file notes.md
