@@ -1,0 +1,64 @@
+name: Publish yule-podkleyka 0.4.12
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.4.12.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Yu1e/obsidian-yule-podkleyka' && github.event.before == '56056a9211ca5f1438bb309b9a3fd431cff95626'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 56056a9211ca5f1438bb309b9a3fd431cff95626
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: git diff --exit-code -- main.js manifest.json styles.css
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 56056a9211ca5f1438bb309b9a3fd431cff95626
+          persist-credentials: false
+      - name: Verify files and prepare release
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          2beee16cc25a73849f5d326ee30c27202557dda0b56ab80d47696e92855ceca2  main.js
+          9dec28a9e9886dd6f480da6c1ae26c1a5078ad965304afe5ff2876e7931839b7  manifest.json
+          ec571cc11e5ed55a60c642d4430017087594ac087f4d722fcde894239600bec1  styles.css
+          HASHES
+          mkdir yule-podkleyka
+          cp main.js manifest.json styles.css yule-podkleyka/
+          zip -X -9 yule-podkleyka-0.4.12.zip yule-podkleyka/{main.js,manifest.json,styles.css}
+          unzip -t yule-podkleyka-0.4.12.zip
+          for f in main.js manifest.json styles.css; do
+            unzip -p yule-podkleyka-0.4.12.zip "yule-podkleyka/$f" | cmp - "$f"
+          done
+          cat > notes.md <<'NOTES'
+          - Боковой плюс раскрывает действия копирования и переноса в запчасти. В обеих вкладках доступен плюс; после создания открывается нужная вкладка. Двойная подсказка плюсика убрана.
+          - Добавление и перепривязка доступны над каждой подклейкой главы независимо от числа привязок.
+          - Значок цепочки следует за мышью при переходе между главами. Подтвердить, Искать дальше и Отмена, в том числе Esc. Пока место не подтверждено, существующие привязки и рукопись не меняются.
+          - Перепривязка единственного места к другой главе сохраняет один файл и идентификатор связи. Перенос в запчасти не вырезает текст без проверки сохранённой копии.
+          - 107 автоматических тестов. Реальная проверка в Obsidian на Windows пока не выполнена.
+
+          **Обновление.** Закрой Obsidian и замени только main.js, manifest.json и styles.css. Не заменяй data.json и recovery/. Сама установка обновления не перемещает подклейки.
+          NOTES
+      - name: Publish 0.4.12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 0.4.12 main.js manifest.json styles.css yule-podkleyka-0.4.12.zip \
+            --target 56056a9211ca5f1438bb309b9a3fd431cff95626 --title 'yule-podkleyka 0.4.12' --notes-file notes.md
